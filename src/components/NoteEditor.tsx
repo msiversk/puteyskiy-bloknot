@@ -138,6 +138,62 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [activeRemarkId, setActiveRemarkId] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
 
+  // Horizontal swipe-right gesture to exit back to the main notes list
+  const backSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const isBackSwipingRef = useRef(false);
+  const backSwipeXRef = useRef(0);
+  const [backSwipeX, setBackSwipeX] = useState(0);
+
+  const handleEditorTouchStart = (e: React.TouchEvent) => {
+    if (isRecording || keyboardModalOpen || !e.touches || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+      document.activeElement === target
+    ) {
+      return;
+    }
+    const t = e.touches[0];
+    backSwipeStartRef.current = { x: t.clientX, y: t.clientY };
+    isBackSwipingRef.current = false;
+    backSwipeXRef.current = 0;
+  };
+
+  const handleEditorTouchMove = (e: React.TouchEvent) => {
+    const start = backSwipeStartRef.current;
+    if (!start || isRecording || !e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = Math.abs(t.clientY - start.y);
+
+    if (!isBackSwipingRef.current) {
+      if (dx > 18 && dx > dy * 1.5) {
+        isBackSwipingRef.current = true;
+      } else if (dy > 14 || dx < -12) {
+        backSwipeStartRef.current = null;
+        return;
+      } else {
+        return;
+      }
+    }
+
+    const clamped = Math.min(180, Math.max(0, dx));
+    backSwipeXRef.current = clamped;
+    setBackSwipeX(clamped);
+  };
+
+  const handleEditorTouchEnd = () => {
+    const shouldExit = isBackSwipingRef.current && backSwipeXRef.current >= 75;
+    backSwipeStartRef.current = null;
+    isBackSwipingRef.current = false;
+    backSwipeXRef.current = 0;
+    setBackSwipeX(0);
+    if (shouldExit) {
+      onBack();
+    }
+  };
+
   // Keep screen awake automatically while dictating
   useEffect(() => {
     const release = useScreenWakeLock(isRecording);
@@ -468,7 +524,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const hasLiveText = Boolean(liveConfirmed || liveInterim);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
+        transform: backSwipeX > 0 ? `translateX(${backSwipeX}px)` : undefined,
+        transition: backSwipeX > 0 ? 'none' : 'transform 0.18s ease',
+      }}
+      onTouchStart={handleEditorTouchStart}
+      onTouchMove={handleEditorTouchMove}
+      onTouchEnd={handleEditorTouchEnd}
+      onTouchCancel={handleEditorTouchEnd}
+    >
       {/* CLEAN TOP BAR */}
       <header className="editor-topbar">
         <button

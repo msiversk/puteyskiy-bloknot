@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
-  Pin,
   Plus,
   Search,
   Settings,
@@ -24,11 +23,11 @@ import {
 } from './storage/db';
 import {
   appendSegmentsToGroups,
-  computeNoteSummary,
   getNotePreviewText,
   parseDictationToSegments,
 } from './utils/inspectionParser';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
+import { NoteListItem } from './components/NoteListItem';
 
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -47,6 +46,9 @@ export const App: React.FC = () => {
 
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
   const [openModal, setOpenModal] = useState<'settings' | 'share' | null>(null);
+  const [shareNoteId, setShareNoteId] = useState<string | null>(null);
+  const [selectedListNoteId, setSelectedListNoteId] = useState<string | null>(null);
+  const [swipedListNoteId, setSwipedListNoteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -367,7 +369,13 @@ export const App: React.FC = () => {
         </div>
 
         {/* Notes list */}
-        <div className="notes-list">
+        <div
+          className="notes-list"
+          onClick={() => {
+            if (selectedListNoteId) setSelectedListNoteId(null);
+            if (swipedListNoteId) setSwipedListNoteId(null);
+          }}
+        >
           {filteredNotes.length === 0 ? (
             <div className="empty-state">
               <FileText size={38} />
@@ -379,52 +387,37 @@ export const App: React.FC = () => {
               </p>
             </div>
           ) : (
-            filteredNotes.map((note) => {
-              const sum = computeNoteSummary(note.groups);
-              const preview = getNotePreviewText(note);
-              const dateStr = new Date(note.updatedAt).toLocaleDateString('ru-RU', {
-                day: '2-digit',
-                month: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-              });
-              return (
-                <button
-                  key={note.id}
-                  type="button"
-                  className={`note-card ${note.id === activeNoteId ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveNoteId(note.id);
-                    setNewlyCreatedNoteId(null);
-                    setMobileEditorOpen(true);
-                  }}
-                >
-                  <div className="note-card-head">
-                    <div className="note-card-title">
-                      {note.pinned && <Pin size={14} style={{ color: 'var(--accent)' }} />}
-                      <span>{getNoteDisplayTitle(note)}</span>
-                    </div>
-                    <span className="note-card-date">{dateStr}</span>
-                  </div>
-                  <div className="note-card-preview">
-                    {preview || 'Пустая заметка — нажмите, чтобы диктовать…'}
-                  </div>
-                  {sum.totalRemarks > 0 && (
-                    <div className="note-card-stats">
-                      <span className="stat-chip">Замечаний: {sum.totalRemarks}</span>
-                      {sum.restrictionsCount > 0 && (
-                        <span className="stat-chip restriction">
-                          Огр/ОДР: {sum.restrictionsCount}
-                        </span>
-                      )}
-                      {sum.closuresCount > 0 && (
-                        <span className="stat-chip alert">Закр: {sum.closuresCount}</span>
-                      )}
-                    </div>
-                  )}
-                </button>
-              );
-            })
+            filteredNotes.map((note) => (
+              <NoteListItem
+                key={note.id}
+                note={note}
+                isActive={note.id === activeNoteId}
+                isSelectedForAction={note.id === selectedListNoteId}
+                isSwipedOpen={note.id === swipedListNoteId}
+                onOpen={() => {
+                  setActiveNoteId(note.id);
+                  setNewlyCreatedNoteId(null);
+                  setSelectedListNoteId(null);
+                  setSwipedListNoteId(null);
+                  setMobileEditorOpen(true);
+                }}
+                onSelectForAction={() => setSelectedListNoteId(note.id)}
+                onClearSelection={() => setSelectedListNoteId(null)}
+                onSwipeOpen={() => setSwipedListNoteId(note.id)}
+                onSwipeClose={() => {
+                  if (swipedListNoteId === note.id) setSwipedListNoteId(null);
+                }}
+                onShare={() => {
+                  setShareNoteId(note.id);
+                  setOpenModal('share');
+                }}
+                onDelete={() => {
+                  if (window.confirm(`Удалить осмотр «${getNoteDisplayTitle(note)}»?`)) {
+                    handleDeleteNote(note.id);
+                  }
+                }}
+              />
+            ))
           )}
         </div>
 
@@ -456,7 +449,10 @@ export const App: React.FC = () => {
             onDeleteNote={() => handleDeleteNote(activeNote.id)}
             onDictationFinished={handleDictationFinished}
             onUndoLastDictation={handleUndoLastDictation}
-            onOpenShare={() => setOpenModal('share')}
+            onOpenShare={() => {
+              setShareNoteId(activeNote.id);
+              setOpenModal('share');
+            }}
             onNotify={notify}
           />
         ) : (
@@ -485,13 +481,22 @@ export const App: React.FC = () => {
           />
         )}
 
-        {openModal === 'share' && activeNote && (
-          <ShareModal
-            note={activeNote}
-            onClose={() => setOpenModal(null)}
-            onNotify={notify}
-          />
-        )}
+        {openModal === 'share' &&
+          (() => {
+            const targetNote =
+              notes.find((n) => n.id === shareNoteId) ?? activeNote;
+            if (!targetNote) return null;
+            return (
+              <ShareModal
+                note={targetNote}
+                onClose={() => {
+                  setOpenModal(null);
+                  setShareNoteId(null);
+                }}
+                onNotify={notify}
+              />
+            );
+          })()}
       </Suspense>
 
       {toast && <div className="toast">{toast}</div>}

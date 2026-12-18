@@ -98,7 +98,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <strong>Отправка в техотдел или мастеру:</strong> нажмите{' '}
                 <strong>«Поделиться»</strong> вверху экрана и выберите, как отправить весь осмотр —
                 обычным текстом в мессенджер, файлом <strong>PDF</strong>, <strong>Word</strong>{' '}
-                или <strong>TXT</strong>.
+                или <strong>TXT</strong>. В главном списке можно <strong>удержать пальцем</strong>{' '}
+                или <strong>свайпнуть влево</strong> по любому осмотру, чтобы сразу поделиться им
+                или удалить. Внутри осмотра <strong>свайп вправо</strong> возвращает в главное меню.
               </li>
             </ol>
           </div>
