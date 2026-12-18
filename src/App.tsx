@@ -1,17 +1,13 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
-  Download,
   FileText,
-  Loader2,
   Pin,
   Plus,
   Search,
   Settings,
-  WifiOff,
   X,
 } from 'lucide-react';
-import { DEFAULT_RAILWAY_RULES, DictionaryRule } from './data/railwayDictionary';
+import { DEFAULT_RAILWAY_RULES } from './data/railwayDictionary';
 import {
   AppSettings,
   createEmptyNote,
@@ -20,37 +16,20 @@ import {
   generateId,
   getAllNotes,
   getNoteDisplayTitle,
-  loadDictionaryRules,
   loadSettings,
   NoteItem,
-  saveDictionaryRules,
   saveNote,
   saveNotesBatch,
   saveSettings,
-  updateRemarkWithGrace,
-  WhisperModelId,
 } from './storage/db';
-import {
-  clearOfflineModelCache,
-  getCachedModelsMap,
-  ModelProgressState,
-  whisperClient,
-} from './services/whisperClient';
-import { decodeAndCleanForWhisper } from './utils/audio';
-import { requestPersistentStorage } from './utils/deviceProfile';
 import {
   appendSegmentsToGroups,
   computeNoteSummary,
   getNotePreviewText,
   parseDictationToSegments,
 } from './utils/inspectionParser';
-import { applyRailwayCorrection, buildWhisperPrompt } from './utils/railwayCorrector';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
 
-// Lazy-load secondary modals to minimize startup JS bundle on weak Android phones
-const DictionaryModal = lazy(() =>
-  import('./components/DictionaryModal').then((m) => ({ default: m.DictionaryModal }))
-);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -63,30 +42,14 @@ export const App: React.FC = () => {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [newlyCreatedNoteId, setNewlyCreatedNoteId] = useState<string | null>(null);
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
-  const [rules, setRules] = useState<DictionaryRule[]>(DEFAULT_RAILWAY_RULES);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [isOnline, setIsOnline] = useState(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
-  const [cachedModels, setCachedModels] = useState<Record<WhisperModelId, boolean>>({
-    'onnx-community/whisper-small': false,
-    'onnx-community/whisper-base': false,
-    'onnx-community/whisper-tiny': false,
-  });
-  const [modelState, setModelState] = useState<ModelProgressState>(whisperClient.state);
-  const [isTranscribing, setIsTranscribing] = useState(false);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
-
-  // In-memory safety buffer for the last failed audio blob so dictation isn't lost on error
-  const [failedAudio, setFailedAudio] = useState<{ noteId: string; blob: Blob } | null>(null);
-
-  const [openModal, setOpenModal] = useState<'dictionary' | 'settings' | 'share' | null>(null);
+  const [openModal, setOpenModal] = useState<'settings' | 'share' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Debounced IndexedDB note persistence (prevents eMMC stutter on budget Android)
   const pendingSavesRef = useRef<Map<string, NoteItem>>(new Map());
   const saveTimerRef = useRef<number | null>(null);
 
@@ -115,25 +78,18 @@ export const App: React.FC = () => {
   const notify = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3400);
   }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
   }, [settings.theme]);
 
-  const refreshCachedModels = useCallback(async () => {
-    const map = await getCachedModelsMap();
-    setCachedModels(map);
-  }, []);
-
-  // Initial load from IndexedDB + single-pass cache check + storage persistence request
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [loadedNotes, loadedRules, loadedSettings] = await Promise.all([
+      const [loadedNotes, loadedSettings] = await Promise.all([
         getAllNotes(),
-        loadDictionaryRules(),
         loadSettings(),
       ]);
 
@@ -192,38 +148,25 @@ export const App: React.FC = () => {
         setActiveNoteId(loadedNotes[0].id);
       }
 
-      setRules(loadedRules);
       setSettings(loadedSettings);
-      await refreshCachedModels();
-      requestPersistentStorage().catch(() => {});
+
+      // Protect local notes against iOS 7-day cleanup
+      if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+        navigator.storage.persist().catch(() => {});
+      }
     })();
 
-    const unsubscribe = whisperClient.subscribe((next) => {
-      setModelState(next);
-      if (next.phase === 'ready') {
-        refreshCachedModels();
-      }
-    });
-
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
     const onFlush = () => flushPendingSaves();
-
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
     window.addEventListener('pagehide', onFlush);
     document.addEventListener('visibilitychange', onFlush);
 
     return () => {
       mounted = false;
       flushPendingSaves();
-      unsubscribe();
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
       window.removeEventListener('pagehide', onFlush);
       document.removeEventListener('visibilitychange', onFlush);
     };
-  }, [flushPendingSaves, refreshCachedModels]);
+  }, [flushPendingSaves]);
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === activeNoteId) ?? null,
@@ -239,8 +182,6 @@ export const App: React.FC = () => {
       return displayTitle.includes(q) || body.includes(q);
     });
   }, [notes, searchQuery]);
-
-  const isSelectedModelCached = cachedModels[settings.selectedModel];
 
   // ---------- NOTES CRUD ----------
 
@@ -285,93 +226,15 @@ export const App: React.FC = () => {
       return remaining;
     });
     if (undoSnapshot?.noteId === noteId) setUndoSnapshot(null);
-    if (failedAudio?.noteId === noteId) setFailedAudio(null);
     notify('Заметка удалена');
   };
 
-  const applyDictionaryToNote = useCallback(
-    (note: NoteItem, rulesToUse: DictionaryRule[], silentIfNoChanges = false) => {
-      const allTerms = new Set<string>();
-      let changed = false;
-
-      const nextGroups = note.groups.map((g) => ({
-        ...g,
-        remarks: g.remarks.map((r) => {
-          const res = applyRailwayCorrection(r.text, rulesToUse);
-          res.appliedTerms.forEach((t) => allTerms.add(t));
-          if (res.text !== r.text) {
-            changed = true;
-            return updateRemarkWithGrace(r, res.text);
-          }
-          return r;
-        }),
-      }));
-
-      if (!changed) {
-        if (!silentIfNoChanges) notify('По словарю исправлений не найдено');
-        return;
-      }
-
-      handleUpdateNote(note.id, { groups: nextGroups });
-      const terms = Array.from(allTerms);
-      const preview = terms.slice(0, 4).join(', ');
-      notify(
-        preview
-          ? `Исправлено по словарю: ${preview}${terms.length > 4 ? '…' : ''}`
-          : 'Заметка исправлена по путейскому словарю'
-      );
-    },
-    [handleUpdateNote, notify]
-  );
-
-  // ---------- SETTINGS, DICTIONARY & FULL JOURNAL BACKUP ----------
+  // ---------- SETTINGS & BACKUP ----------
 
   const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
     await saveSettings(next);
-  };
-
-  const handleChangeRules = async (nextRules: DictionaryRule[]) => {
-    setRules(nextRules);
-    await saveDictionaryRules(nextRules);
-  };
-
-  const handleQuickLearnWord = async (wrongPattern: string, rightTerm: string) => {
-    const newRule: DictionaryRule = {
-      id: `custom-${generateId()}`,
-      patterns: [wrongPattern],
-      replacement: rightTerm,
-      category: 'custom',
-      description: 'Добавлено из заметки',
-      enabled: true,
-      isCustom: true,
-    };
-    const nextRules = [newRule, ...rules];
-    await handleChangeRules(nextRules);
-
-    if (activeNote) {
-      applyDictionaryToNote(activeNote, nextRules, true);
-    }
-    notify(`Запомнено: «${wrongPattern}» → «${rightTerm}»`);
-  };
-
-  const handleDownloadModel = async (modelId: WhisperModelId) => {
-    try {
-      const alreadyCached = cachedModels[modelId];
-      await whisperClient.loadModel(modelId, !isOnline && alreadyCached);
-      await refreshCachedModels();
-      notify('Офлайн-модель установлена и готова к работе без сети');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Ошибка загрузки модели');
-    }
-  };
-
-  const handleClearModelCache = async () => {
-    whisperClient.reset();
-    await clearOfflineModelCache();
-    await refreshCachedModels();
-    notify('Кэш офлайн-модели очищен');
   };
 
   const handleExportBackup = () => {
@@ -381,8 +244,6 @@ export const App: React.FC = () => {
         version: 2,
         exportedAt: new Date().toISOString(),
         notes,
-        customRules: rules.filter((r) => r.isCustom),
-        profile: settings.profile,
       },
       null,
       2
@@ -409,17 +270,14 @@ export const App: React.FC = () => {
       }
 
       const existingIds = new Set(notes.map((n) => n.id));
-      const toAdd = incomingNotes.filter((n) => n && typeof n.id === 'string' && Array.isArray(n.groups));
+      const toAdd = incomingNotes.filter(
+        (n) => n && typeof n.id === 'string' && Array.isArray(n.groups)
+      );
       await saveNotesBatch(toAdd);
 
       const reloaded = await getAllNotes();
       setNotes(reloaded);
       if (!activeNoteId && reloaded[0]) setActiveNoteId(reloaded[0].id);
-
-      if (Array.isArray(parsed.customRules) && parsed.customRules.length > 0) {
-        const mergedCustom = [...parsed.customRules, ...rules.filter((r) => !r.isCustom)];
-        await handleChangeRules(mergedCustom);
-      }
 
       const addedNew = toAdd.filter((n) => !existingIds.has(n.id)).length;
       notify(`Восстановлено осмотров: ${toAdd.length} (новых: ${addedNew})`);
@@ -428,97 +286,32 @@ export const App: React.FC = () => {
     }
   };
 
-  // ---------- OFFLINE DICTATION WITH FAILED-AUDIO RETRY SAFETY ----------
+  // ---------- INSTANT AUTOMATIC RAILWAY PARSING OF DICTATED TEXT ----------
 
-  const runTranscriptionForNote = useCallback(
-    async (targetNote: NoteItem, blob: Blob) => {
-      setIsTranscribing(true);
-      try {
-        const cleanedAudio = await decodeAndCleanForWhisper(blob, settings.windFilter);
-        if (!cleanedAudio.hasSpeech) {
-          setFailedAudio({ noteId: targetNote.id, blob });
-          notify('Сильный шум или тишина — попробуйте «Повторить» или продиктуйте заново');
-          return;
-        }
-
-        const wasCached = cachedModels[settings.selectedModel];
-        const rawText = await whisperClient.transcribe(
-          cleanedAudio.pcm,
-          settings.selectedModel,
-          !isOnline && wasCached,
-          buildWhisperPrompt(rules)
-        );
-        if (!wasCached) {
-          await refreshCachedModels();
-        }
-
-        const segments = parseDictationToSegments(rawText, rules, settings.autoCorrect);
-        if (segments.length === 0) {
-          setFailedAudio({ noteId: targetNote.id, blob });
-          notify('Речь не разобрана (шум/ветер) — можно нажать «Повторить»');
-          return;
-        }
-
-        // Clear retry buffer on successful recognition
-        setFailedAudio(null);
-
-        const prevGroupsCopy = targetNote.groups.map((g) => ({
-          ...g,
-          remarks: g.remarks.map((r) => ({ ...r })),
-        }));
-
-        const appended = appendSegmentsToGroups(targetNote.groups, segments, Date.now());
-        handleUpdateNote(targetNote.id, { groups: appended.groups });
-        setUndoSnapshot({ noteId: targetNote.id, previousGroups: prevGroupsCopy });
-
-        const appliedTerms = Array.from(new Set(segments.flatMap((s) => s.appliedTerms)));
-        const addedCount = appended.addedRemarkIds.length;
-        if (appliedTerms.length > 0) {
-          notify(
-            `Добавлено: ${addedCount || 1} · словарь: ${appliedTerms.slice(0, 3).join(', ')}`
-          );
-        } else {
-          notify(
-            addedCount > 1 ? `Добавлено замечаний: ${addedCount}` : 'Замечание добавлено'
-          );
-        }
-      } catch (err) {
-        setFailedAudio({ noteId: targetNote.id, blob });
-        notify(
-          err instanceof Error
-            ? `${err.message} (можно нажать «Повторить»)`
-            : 'Ошибка расшифровки — нажмите «Повторить»'
-        );
-      } finally {
-        setIsTranscribing(false);
-      }
-    },
-    [
-      cachedModels,
-      handleUpdateNote,
-      isOnline,
-      notify,
-      refreshCachedModels,
-      rules,
-      settings.autoCorrect,
-      settings.selectedModel,
-      settings.windFilter,
-    ]
-  );
-
-  const handleDictationCaptured = useCallback(
-    async (blob: Blob) => {
+  const handleDictationFinished = useCallback(
+    (rawText: string) => {
       if (!activeNote) return;
-      setFailedAudio(null);
-      await runTranscriptionForNote(activeNote, blob);
-    },
-    [activeNote, runTranscriptionForNote]
-  );
 
-  const handleRetryFailedAudio = useCallback(async () => {
-    if (!activeNote || !failedAudio || failedAudio.noteId !== activeNote.id) return;
-    await runTranscriptionForNote(activeNote, failedAudio.blob);
-  }, [activeNote, failedAudio, runTranscriptionForNote]);
+      const segments = parseDictationToSegments(rawText, DEFAULT_RAILWAY_RULES, true);
+      if (segments.length === 0) {
+        notify('Речь не разобрана — попробуйте ещё раз');
+        return;
+      }
+
+      const prevGroupsCopy = activeNote.groups.map((g) => ({
+        ...g,
+        remarks: g.remarks.map((r) => ({ ...r })),
+      }));
+
+      const appended = appendSegmentsToGroups(activeNote.groups, segments, Date.now());
+      handleUpdateNote(activeNote.id, { groups: appended.groups });
+      setUndoSnapshot({ noteId: activeNote.id, previousGroups: prevGroupsCopy });
+
+      const addedCount = appended.addedRemarkIds.length;
+      notify(addedCount > 1 ? `Добавлено замечаний: ${addedCount}` : 'Замечание добавлено');
+    },
+    [activeNote, handleUpdateNote, notify]
+  );
 
   const handleUndoLastDictation = () => {
     if (!undoSnapshot || !activeNote || undoSnapshot.noteId !== activeNote.id) return;
@@ -528,7 +321,9 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className={`app-shell ${mobileEditorOpen ? 'mobile-editor-open' : ''}`}>
+    <div
+      className={`app-shell font-${settings.fontSize} ${mobileEditorOpen ? 'mobile-editor-open' : ''}`}
+    >
       {/* LEFT SIDEBAR: NOTES LIST */}
       <aside className="sidebar">
         <header className="topbar">
@@ -536,63 +331,27 @@ export const App: React.FC = () => {
             <div className="brand-badge">ПШ</div>
             <div className="brand-text">
               <div className="brand-title">Путейский Блокнот</div>
-              <div className="brand-sub">Осмотр пути и ИССО · офлайн</div>
+              <div className="brand-sub">Осмотр пути и ИССО</div>
             </div>
           </div>
 
-          <div className="icon-actions">
-            <button
-              className="icon-btn"
-              onClick={() => setOpenModal('dictionary')}
-              title="Путейский словарь"
-              aria-label="Путейский словарь"
-            >
-              <BookOpen size={19} />
-            </button>
-
-            <button
-              className="icon-btn"
-              onClick={() => setOpenModal('settings')}
-              title="Настройки"
-              aria-label="Настройки"
-            >
-              <Settings size={19} />
-            </button>
-          </div>
-        </header>
-
-        {/* Download banner shown ONLY while selected model is NOT cached yet */}
-        {modelState.phase === 'downloading' ? (
-          <div
-            className="offline-banner downloading"
+          <button
+            className="icon-btn"
             onClick={() => setOpenModal('settings')}
+            title="Настройки и инструкция"
+            aria-label="Настройки и инструкция"
           >
-            <div className="offline-banner-left">
-              <Loader2 size={16} className="spin" />
-              <span>Загрузка офлайн-голоса: {modelState.percent}%</span>
-            </div>
-            <span className="offline-banner-action">Детали</span>
-          </div>
-        ) : !isSelectedModelCached ? (
-          <div className="offline-banner" onClick={() => setOpenModal('settings')}>
-            <div className="offline-banner-left">
-              {isOnline ? <Download size={16} /> : <WifiOff size={16} />}
-              <span>
-                {isOnline
-                  ? 'Скачайте офлайн-модель 1 раз по Wi-Fi'
-                  : 'Нет сети · скачайте модель по Wi-Fi'}
-              </span>
-            </div>
-            <span className="offline-banner-action">Скачать</span>
-          </div>
-        ) : null}
+            <Settings size={20} />
+            <span style={{ fontSize: 13 }}>Настройки</span>
+          </button>
+        </header>
 
         {/* Search notes */}
         <div className="search-wrap">
           <Search size={16} className="search-icon" />
           <input
             className="search-input"
-            placeholder="Поиск (стрелка, мост, км, ПК, дефект...)"
+            placeholder="Поиск по осмотрам…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -611,12 +370,12 @@ export const App: React.FC = () => {
         <div className="notes-list">
           {filteredNotes.length === 0 ? (
             <div className="empty-state">
-              <FileText size={36} />
-              <h3>{searchQuery ? 'Ничего не найдено' : 'Нет заметок'}</h3>
+              <FileText size={38} />
+              <h3>{searchQuery ? 'Ничего не найдено' : 'Нет осмотров'}</h3>
               <p>
                 {searchQuery
                   ? 'Попробуйте другой запрос или очистите поиск.'
-                  : 'Создайте заметку осмотра и продиктуйте замечания.'}
+                  : 'Нажмите «+ Новая заметка» внизу, чтобы начать осмотр.'}
               </p>
             </div>
           ) : (
@@ -642,13 +401,13 @@ export const App: React.FC = () => {
                 >
                   <div className="note-card-head">
                     <div className="note-card-title">
-                      {note.pinned && <Pin size={13} style={{ color: 'var(--accent)' }} />}
+                      {note.pinned && <Pin size={14} style={{ color: 'var(--accent)' }} />}
                       <span>{getNoteDisplayTitle(note)}</span>
                     </div>
                     <span className="note-card-date">{dateStr}</span>
                   </div>
                   <div className="note-card-preview">
-                    {preview || 'Пустая заметка — нажмите, чтобы начать осмотр...'}
+                    {preview || 'Пустая заметка — нажмите, чтобы диктовать…'}
                   </div>
                   {sum.totalRemarks > 0 && (
                     <div className="note-card-stats">
@@ -677,53 +436,36 @@ export const App: React.FC = () => {
             style={{ flex: 1 }}
             onClick={handleCreateNote}
           >
-            <Plus size={20} />
+            <Plus size={21} />
             Новая заметка
           </button>
         </div>
       </aside>
 
-      {/* RIGHT MAIN PANE: STRUCTURED NOTE EDITOR */}
+      {/* RIGHT MAIN PANE: SIMPLE NOTE EDITOR */}
       <main className="main-pane">
         {activeNote ? (
           <NoteEditor
             note={activeNote}
             autoFocusTitle={newlyCreatedNoteId === activeNote.id}
-            isModelCached={isSelectedModelCached}
-            isOnline={isOnline}
-            isTranscribing={isTranscribing}
-            fieldMode={settings.fieldMode}
-            windFilter={settings.windFilter}
+            fontSize={settings.fontSize}
             soundVolume={settings.soundVolume}
             undoSnapshot={undoSnapshot}
-            hasFailedAudioRetry={failedAudio?.noteId === activeNote.id}
             onBack={() => setMobileEditorOpen(false)}
-            onToggleFieldMode={() => handleUpdateSettings({ fieldMode: !settings.fieldMode })}
-            onToggleWindFilter={() => {
-              const next = !settings.windFilter;
-              handleUpdateSettings({ windFilter: next });
-              notify(next ? 'Фильтр ветра и поездов включён' : 'Фильтр ветра выключен');
-            }}
             onUpdateNote={(patch) => handleUpdateNote(activeNote.id, patch)}
             onDeleteNote={() => handleDeleteNote(activeNote.id)}
-            onApplyDictionaryToNote={() => applyDictionaryToNote(activeNote, rules)}
-            onQuickLearnWord={handleQuickLearnWord}
-            onDictationCaptured={handleDictationCaptured}
-            onRetryFailedAudio={handleRetryFailedAudio}
+            onDictationFinished={handleDictationFinished}
             onUndoLastDictation={handleUndoLastDictation}
             onOpenShare={() => setOpenModal('share')}
-            onOpenSettings={() => setOpenModal('settings')}
             onNotify={notify}
           />
         ) : (
           <div className="empty-state">
             <FileText size={42} />
             <h3>Выберите или создайте осмотр</h3>
-            <p>
-              Все заметки и путейский словарь хранятся прямо в телефоне и работают без интернета.
-            </p>
+            <p>Нажмите «Новая заметка», чтобы диктовать замечания голосом.</p>
             <button className="btn-primary" onClick={handleCreateNote}>
-              <Plus size={19} />
+              <Plus size={20} />
               Новая заметка
             </button>
           </div>
@@ -732,25 +474,11 @@ export const App: React.FC = () => {
 
       {/* LAZY MODALS */}
       <Suspense fallback={null}>
-        {openModal === 'dictionary' && (
-          <DictionaryModal
-            rules={rules}
-            onChangeRules={handleChangeRules}
-            onClose={() => setOpenModal(null)}
-            onNotify={notify}
-          />
-        )}
-
         {openModal === 'settings' && (
           <SettingsModal
             settings={settings}
             notesCount={notes.length}
-            isOnline={isOnline}
-            cachedModels={cachedModels}
-            modelState={modelState}
             onUpdateSettings={handleUpdateSettings}
-            onDownloadModel={handleDownloadModel}
-            onClearModelCache={handleClearModelCache}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
             onClose={() => setOpenModal(null)}
@@ -760,7 +488,6 @@ export const App: React.FC = () => {
         {openModal === 'share' && activeNote && (
           <ShareModal
             note={activeNote}
-            profile={settings.profile}
             onClose={() => setOpenModal(null)}
             onNotify={notify}
           />

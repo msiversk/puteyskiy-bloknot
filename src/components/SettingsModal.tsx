@@ -1,44 +1,26 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
   Database,
-  Download,
-  HardDrive,
-  Loader2,
+  HelpCircle,
   Monitor,
   Moon,
   Settings,
   ShieldCheck,
   Smartphone,
   Sun,
-  Trash2,
+  Type,
   Upload,
-  UserCheck,
   Volume2,
   VolumeX,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
-import { AppSettings, InspectorProfile, ThemeMode, WhisperModelId } from '../storage/db';
-import { ModelProgressState, WHISPER_MODELS } from '../services/whisperClient';
+import { AppSettings, FontSizeMode, ThemeMode } from '../storage/db';
 import { playRecordBeep, prepareBeepAudio } from '../utils/audio';
-import {
-  detectDeviceProfile,
-  getStorageStatus,
-  StorageStatus,
-} from '../utils/deviceProfile';
 
 interface SettingsModalProps {
   settings: AppSettings;
   notesCount: number;
-  isOnline: boolean;
-  cachedModels: Record<WhisperModelId, boolean>;
-  modelState: ModelProgressState;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onDownloadModel: (modelId: WhisperModelId) => void;
-  onClearModelCache: () => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onClose: () => void;
@@ -47,37 +29,23 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   notesCount,
-  isOnline,
-  cachedModels,
-  modelState,
   onUpdateSettings,
-  onDownloadModel,
-  onClearModelCache,
   onExportBackup,
   onImportBackup,
   onClose,
 }) => {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
-  const device = useMemo(() => detectDeviceProfile(), []);
-  const [storage, setStorage] = useState<StorageStatus | null>(null);
 
-  useEffect(() => {
-    getStorageStatus().then(setStorage).catch(() => {});
-  }, [cachedModels]);
-
-  const isSelectedCached = cachedModels[settings.selectedModel];
-  const isDownloading = modelState.phase === 'downloading';
-
-  const updateProfile = (patch: Partial<InspectorProfile>) => {
-    onUpdateSettings({
-      profile: { ...settings.profile, ...patch },
-    });
-  };
+  const fontOptions: Array<{ id: FontSizeMode; label: string }> = [
+    { id: 'normal', label: 'Обычный' },
+    { id: 'large', label: 'Крупный' },
+    { id: 'xlarge', label: 'Очень крупный' },
+  ];
 
   const themeOptions: Array<{ id: ThemeMode; label: string; icon: React.ReactNode }> = [
-    { id: 'auto', label: 'Авто', icon: <Monitor size={14} /> },
-    { id: 'light', label: 'Светлая', icon: <Sun size={14} /> },
-    { id: 'dark', label: 'Тёмная', icon: <Moon size={14} /> },
+    { id: 'auto', label: 'Авто', icon: <Monitor size={15} /> },
+    { id: 'light', label: 'Светлая', icon: <Sun size={15} /> },
+    { id: 'dark', label: 'Тёмная', icon: <Moon size={15} /> },
   ];
 
   return (
@@ -85,66 +53,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 className="modal-title">
-            <Settings size={19} />
-            Настройки
+            <Settings size={20} />
+            Настройки и памятка
           </h3>
           <button className="icon-btn" onClick={onClose} aria-label="Закрыть">
-            <X size={20} />
+            <X size={22} />
           </button>
         </div>
 
         <div className="modal-body">
-          {/* Inspector Profile for official PDF/DOCX acts */}
-          <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <UserCheck size={16} />
-              Профиль осмотрщика (для шапки и подписи в акте)
+          {/* Clear step-by-step guide designed for all ages */}
+          <div className="card-box guide-card">
+            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16 }}>
+              <HelpCircle size={18} style={{ color: 'var(--accent)' }} />
+              Как пользоваться приложением
             </h4>
-            <div className="inline-learn-row">
-              <label className="field-label" style={{ flex: 1 }}>
-                Дистанция (ПЧ)
-                <input
-                  className="text-input"
-                  placeholder="Напр. ПЧ-12"
-                  value={settings.profile.division}
-                  onChange={(e) => updateProfile({ division: e.target.value })}
-                />
-              </label>
-              <label className="field-label" style={{ flex: 1 }}>
-                Околоток / участок
-                <input
-                  className="text-input"
-                  placeholder="Напр. ПД-3 / ИССО"
-                  value={settings.profile.section}
-                  onChange={(e) => updateProfile({ section: e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="inline-learn-row">
-              <label className="field-label" style={{ flex: 1 }}>
-                Должность
-                <input
-                  className="text-input"
-                  placeholder="Напр. Дорожный мастер (ПД)"
-                  value={settings.profile.role}
-                  onChange={(e) => updateProfile({ role: e.target.value })}
-                />
-              </label>
-              <label className="field-label" style={{ flex: 1 }}>
-                ФИО
-                <input
-                  className="text-input"
-                  placeholder="Напр. Иванов И.И."
-                  value={settings.profile.fullName}
-                  onChange={(e) => updateProfile({ fullName: e.target.value })}
-                />
-              </label>
+
+            <ol className="guide-steps">
+              <li>
+                <strong>Создайте осмотр:</strong> нажмите большую оранжевую кнопку{' '}
+                <strong>«+ Новая заметка»</strong>. Сверху можно сразу написать название (например,
+                станцию или перегон) — если оставить пустым, подставится сегодняшняя дата.
+              </li>
+              <li>
+                <strong>Нажмите «Диктовать» и говорите:</strong> слова сразу появятся на экране
+                крупными буквами. Чтобы перейти к следующему замечанию, скажите{' '}
+                <strong>«следующее»</strong> или <strong>«новая строка»</strong>. Если назовёте{' '}
+                <strong>«Стрелка 5»</strong>, <strong>«Перегон»</strong>,{' '}
+                <strong>«Станция»</strong>, <strong>«Мост 2042 км»</strong> или{' '}
+                <strong>«Путь №3»</strong> — программа сама создаст отдельный блок.
+              </li>
+              <li>
+                <strong>Нажмите «Остановить»:</strong> приложение само исправит путейские термины
+                (ПШ, ПШВ, ПК, км, ДКР, СП и др.), пронумерует замечания, выделит ограничения и
+                закрытия цветом и посчитает итог внизу. Если фраза записалась неточно — нажмите{' '}
+                <strong>«Отменить»</strong> рядом с кнопкой диктовки.
+              </li>
+              <li>
+                <strong>Правка и выделение:</strong> нажмите на любую строку, чтобы поправить текст
+                вручную, выделить её цветом или удалить. Удерживайте заголовок блока пальцем, чтобы
+                выделить весь объект.
+              </li>
+              <li>
+                <strong>Отправка в техотдел или мастеру:</strong> нажмите{' '}
+                <strong>«Поделиться»</strong> вверху экрана и выберите, как отправить весь осмотр —
+                обычным текстом в мессенджер, файлом <strong>PDF</strong>, <strong>Word</strong>{' '}
+                или <strong>TXT</strong>.
+              </li>
+            </ol>
+          </div>
+
+          {/* Font size selector */}
+          <div className="card-box">
+            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Type size={17} />
+              Размер шрифта
+            </h4>
+            <div className="segmented" role="radiogroup" aria-label="Размер шрифта">
+              {fontOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`segmented-btn ${settings.fontSize === opt.id ? 'active' : ''}`}
+                  onClick={() => onUpdateSettings({ fontSize: opt.id })}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
           {/* Theme selector */}
           <div className="card-box">
-            <h4>Оформление и тема</h4>
+            <h4>Тема экрана</h4>
             <div className="segmented" role="radiogroup" aria-label="Выбор темы">
               {themeOptions.map((opt) => (
                 <button
@@ -160,14 +141,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Sound signal volume (0..100%, default 50%) */}
+          {/* Sound signal volume */}
           <div className="card-box">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {settings.soundVolume > 0 ? <Volume2 size={16} /> : <VolumeX size={16} />}
-                Звуковой сигнал старт / стоп
+              <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                {settings.soundVolume > 0 ? <Volume2 size={17} /> : <VolumeX size={17} />}
+                Громкость сигнала старт / стоп
               </h4>
-              <strong style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+              <strong style={{ fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>
                 {settings.soundVolume === 0 ? 'Выкл' : `${settings.soundVolume}%`}
               </strong>
             </div>
@@ -186,6 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 className="mini-btn accent"
+                style={{ height: 36, padding: '0 12px' }}
                 onClick={() => {
                   prepareBeepAudio();
                   playRecordBeep('start', settings.soundVolume);
@@ -195,215 +177,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Проверить
               </button>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Короткий сигнал при нажатии «Диктовать» и двойной сигнал после остановки.
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              Короткий звуковой сигнал при нажатии «Диктовать» и двойной — при остановке.
             </div>
           </div>
 
-          {/* Offline Whisper Model + iOS persistence info */}
+          {/* Full Journal Backup */}
           <div className="card-box">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <HardDrive size={16} />
-                Офлайн-распознавание (Whisper)
-              </h4>
-              <span className={`status-tag ${isOnline ? 'done' : 'pending'}`}>
-                {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />}
-                {isOnline ? 'В сети' : 'Офлайн'}
-              </span>
-            </div>
-
-            {device.isIOS && !device.isStandalone && (
-              <div className="noise-warning">
-                <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-                <span>
-                  Добавьте сайт на экран «Домой» в Safari — иначе iPhone может очистить скачанную
-                  модель через 7 дней.
-                </span>
-              </div>
-            )}
-
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-              Модель скачивается <strong>один раз по Wi-Fi</strong> и автоматически выгружается из
-              ОЗУ при простое, чтобы не разряжать телефон.
-              {storage && storage.usageMb !== null && (
-                <>
-                  {' '}
-                  Занято: <strong>{storage.usageMb} МБ</strong>
-                  {storage.persisted && ' · память защищена ✓'}
-                </>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {WHISPER_MODELS.map((m) => {
-                const selected = settings.selectedModel === m.id;
-                const cached = cachedModels[m.id];
-                const isRecommendedHere = m.id === device.recommendedModel;
-                const showRamWarning =
-                  m.id === 'onnx-community/whisper-small' && device.isSmallModelRisky;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => onUpdateSettings({ selectedModel: m.id })}
-                    style={{
-                      textAlign: 'left',
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      border: `1.5px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
-                      background: selected ? 'var(--accent-soft)' : 'var(--surface)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        fontWeight: 700,
-                        fontSize: 13.5,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <span>
-                        {m.shortName}
-                        {isRecommendedHere ? ' ★ для этого устройства' : ''}
-                      </span>
-                      {cached && (
-                        <span className="status-tag done">
-                          <CheckCircle2 size={12} /> В памяти
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-                      {m.description}
-                    </div>
-                    {showRamWarning && (
-                      <div style={{ fontSize: 11.5, color: 'var(--danger)', fontWeight: 600 }}>
-                        ⚠ Требует много ОЗУ — на слабых Android и iPhone может перезагружать вкладку.
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {isDownloading && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span>Загрузка {modelState.currentFile || 'модели'}...</span>
-                  <strong>{modelState.percent}%</strong>
-                </div>
-                <div className="progress-track">
-                  <div className="progress-fill" style={{ width: `${modelState.percent}%` }} />
-                </div>
-              </div>
-            )}
-
-            {modelState.phase === 'error' && modelState.errorMessage && (
-              <div style={{ fontSize: 12, color: 'var(--danger)' }}>{modelState.errorMessage}</div>
-            )}
-
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                className="btn-primary"
-                style={{ flex: 1, height: 42 }}
-                disabled={isDownloading || (!isOnline && !isSelectedCached)}
-                onClick={() => onDownloadModel(settings.selectedModel)}
-              >
-                {isDownloading ? (
-                  <>
-                    <Loader2 size={16} className="spin" /> Загрузка ({modelState.percent}%)...
-                  </>
-                ) : isSelectedCached ? (
-                  <>
-                    <CheckCircle2 size={16} /> Модель установлена (прогреть)
-                  </>
-                ) : (
-                  <>
-                    <Download size={16} /> Скачать офлайн-модель
-                  </>
-                )}
-              </button>
-
-              {(cachedModels['onnx-community/whisper-small'] ||
-                cachedModels['onnx-community/whisper-base'] ||
-                cachedModels['onnx-community/whisper-tiny']) && (
-                <button
-                  className="btn-danger-soft"
-                  style={{ height: 42 }}
-                  disabled={isDownloading}
-                  onClick={() => {
-                    if (window.confirm('Удалить скачанную офлайн-модель из памяти телефона?')) {
-                      onClearModelCache();
-                    }
-                  }}
-                >
-                  <Trash2 size={15} />
-                  Удалить кэш
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Dictionary & Wind filter preferences */}
-          <div className="card-box">
-            <div className="toggle-row">
-              <div className="toggle-text">
-                <strong>Автоисправление путейским словарём</strong>
-                <span>ВСП, ИССО (мосты/трубы), земполотно, ПШ/ПШВ, км/ПК, ДКР и ваш словарь</span>
-              </div>
-              <button
-                type="button"
-                className={`switch ${settings.autoCorrect ? 'on' : ''}`}
-                onClick={() => onUpdateSettings({ autoCorrect: !settings.autoCorrect })}
-              />
-            </div>
-
-            <div className="toggle-row">
-              <div className="toggle-text">
-                <strong>Усиленный фильтр ветра и поездов</strong>
-                <span>Также можно включать в 1 нажатие иконкой ветра прямо в редакторе</span>
-              </div>
-              <button
-                type="button"
-                className={`switch ${settings.windFilter ? 'on' : ''}`}
-                onClick={() => onUpdateSettings({ windFilter: !settings.windFilter })}
-              />
-            </div>
-          </div>
-
-          {/* Full Inspection Journal Backup (JSON) */}
-          <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Database size={16} />
-              Резервная копия журнала осмотров ({notesCount})
+            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Database size={17} />
+              Резервная копия осмотров ({notesCount})
             </h4>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-              Сохраните все осмотры и настройки в файл JSON, чтобы не потерять архив при смене
-              телефона или очистке браузера.
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+              Сохраните все свои осмотры в файл на телефон, чтобы не потерять записи при смене
+              телефона или очистке памяти.
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn-secondary"
-                style={{ flex: 1, height: 40 }}
+                style={{ flex: 1, height: 44 }}
                 onClick={onExportBackup}
               >
-                <ShieldCheck size={16} />
+                <ShieldCheck size={17} />
                 Сохранить копию
               </button>
               <button
                 type="button"
                 className="btn-secondary"
-                style={{ flex: 1, height: 40 }}
+                style={{ flex: 1, height: 44 }}
                 onClick={() => backupInputRef.current?.click()}
               >
-                <Upload size={16} />
+                <Upload size={17} />
                 Восстановить
               </button>
               <input
@@ -420,16 +225,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Install guide */}
+          {/* Detailed, beginner-friendly installation guide for iPhone and Android */}
           <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Smartphone size={16} />
-              Установка на телефон (как приложение)
+            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16 }}>
+              <Smartphone size={18} style={{ color: 'var(--accent)' }} />
+              Как установить иконку на экран телефона
             </h4>
-            <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
-              <strong>iPhone (Safari):</strong> «Поделиться» → <strong>«На экран „Домой“»</strong> → открыть с иконки по Wi-Fi и один раз скачать модель.
-              <br />
-              <strong>Android (Chrome):</strong> меню <strong>⋮</strong> → <strong>«Установить приложение»</strong> → один раз скачать модель по Wi-Fi.
+
+            <div className="install-guide-block">
+              <div className="install-platform-title">На iPhone (через браузер Safari):</div>
+              <ol className="guide-steps">
+                <li>
+                  Откройте ссылку на это приложение именно в <strong>Safari</strong> (синий значок
+                  компаса). Если ссылка открылась внутри Telegram или WhatsApp — нажмите значок
+                  компаса в правом нижнем углу, чтобы перейти в Safari.
+                </li>
+                <li>
+                  В самом низу экрана по центру нажмите кнопку <strong>«Поделиться»</strong> — это
+                  значок <strong>квадрата со стрелкой вверх</strong>.
+                </li>
+                <li>
+                  Пролистайте открывшееся меню немного вниз и нажмите строку{' '}
+                  <strong>«На экран „Домой“»</strong> (значок плюса в квадрате).
+                </li>
+                <li>
+                  В правом верхнем углу нажмите синюю кнопку <strong>«Добавить»</strong>. На рабочем
+                  столе iPhone появится иконка <strong>«ПШ-Блокнот»</strong> — открывайте
+                  приложение с неё.
+                </li>
+              </ol>
+
+              <div className="install-platform-title" style={{ marginTop: 12 }}>
+                На Android (через браузер Chrome):
+              </div>
+              <ol className="guide-steps">
+                <li>
+                  Откройте ссылку на приложение в браузере <strong>Google Chrome</strong>.
+                </li>
+                <li>
+                  В правом верхнем углу экрана нажмите на <strong>три вертикальные точки (⋮)</strong>.
+                </li>
+                <li>
+                  В меню выберите <strong>«Установить приложение»</strong> или{' '}
+                  <strong>«Добавить на главный экран»</strong>.
+                </li>
+                <li>
+                  Подтвердите нажатием <strong>«Установить» / «Добавить»</strong> — иконка появится
+                  на экране телефона рядом с остальными программами.
+                </li>
+              </ol>
             </div>
           </div>
         </div>

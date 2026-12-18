@@ -1,28 +1,20 @@
 import React, { useState } from 'react';
-import {
-  Clock,
-  Copy,
-  FileText,
-  Loader2,
-  Share2,
-  X,
-} from 'lucide-react';
-import { getNoteDisplayTitle, InspectorProfile, NoteItem } from '../storage/db';
+import { Clock, Copy, FileText, Loader2, Share2, X } from 'lucide-react';
+import { getNoteDisplayTitle, NoteItem } from '../storage/db';
 import { exportNoteFile, formatNoteAsPlainText } from '../utils/exportNote';
 
 interface ShareModalProps {
   note: NoteItem;
-  profile?: InspectorProfile;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, onNotify }) => {
+export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify }) => {
   const [includeTime, setIncludeTime] = useState(false);
   const [busyFormat, setBusyFormat] = useState<'pdf' | 'docx' | 'txt' | null>(null);
 
   const handleShareText = async () => {
-    const text = formatNoteAsPlainText(note, { includeTime, profile });
+    const text = formatNoteAsPlainText(note, { includeTime });
     if (navigator.share) {
       try {
         await navigator.share({
@@ -45,7 +37,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
   };
 
   const handleCopyText = async () => {
-    const text = formatNoteAsPlainText(note, { includeTime, profile });
+    const text = formatNoteAsPlainText(note, { includeTime });
     try {
       await navigator.clipboard.writeText(text);
       onNotify('Текст осмотра скопирован');
@@ -58,7 +50,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
   const handleExportFile = async (format: 'pdf' | 'docx' | 'txt') => {
     setBusyFormat(format);
     try {
-      const mode = await exportNoteFile(note, format, { includeTime, profile });
+      const mode = await exportNoteFile(note, format, { includeTime });
       onNotify(
         mode === 'shared'
           ? `Файл ${format.toUpperCase()} готов к отправке`
@@ -92,7 +84,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
         </div>
 
         <div className="modal-body">
-          {/* Include timestamp toggle (OFF by default) */}
           <div className="card-box">
             <div className="toggle-row">
               <div className="toggle-text">
@@ -155,7 +146,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
               </div>
               <div className="export-option-text">
                 <strong>Файл PDF (.pdf)</strong>
-                <span>Открывается на всех устройствах · ограничения и закрытия красным</span>
+                <span>Открывается на всех устройствах · ограничения и закрытия выделены цветом</span>
               </div>
             </button>
 
@@ -170,7 +161,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
               </div>
               <div className="export-option-text">
                 <strong>Документ Word (.docx)</strong>
-                <span>Редактируемый файл для Word / Pages / ПК · с красным выделением</span>
+                <span>Редактируемый файл для техотдела и ПК · с выделением цветом</span>
               </div>
             </button>
 
@@ -189,7 +180,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, profile, onClose, 
               </div>
               <div className="export-option-text">
                 <strong>Текстовый файл (.txt)</strong>
-                <span>Лёгкий универсальный формат (UTF-8) для любой системы</span>
+                <span>Лёгкий универсальный формат для любой системы</span>
               </div>
             </button>
           </div>

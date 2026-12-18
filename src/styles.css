@@ -1110,6 +1110,182 @@ button {
   padding: 2px 8px;
 }
 
+/* ---------- FONT SIZE MODES (SETTINGS: NORMAL / LARGE / XLARGE) ---------- */
+.font-large .editor-title-input {
+  font-size: 23px;
+}
+.font-large .object-name-input {
+  font-size: 16.5px;
+}
+.font-large .remark-input {
+  font-size: 17.5px;
+}
+.font-large .remark-num {
+  font-size: 14px;
+}
+
+.font-xlarge .editor-title-input {
+  font-size: 26px;
+}
+.font-xlarge .object-name-input {
+  font-size: 18.5px;
+}
+.font-xlarge .remark-input {
+  font-size: 20px;
+  line-height: 1.45;
+}
+.font-xlarge .remark-num {
+  font-size: 15.5px;
+  padding-top: 4px;
+}
+.font-xlarge .note-card-title {
+  font-size: 17px;
+}
+.font-xlarge .note-card-preview {
+  font-size: 15.5px;
+}
+
+/* ---------- IN-CARD ADD REMARK BUTTON ---------- */
+.card-add-remark-btn {
+  width: 100%;
+  padding: 10px 12px;
+  border-top: 1px dashed var(--border);
+  background: var(--surface-elevated);
+  color: var(--accent-strong);
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.card-add-remark-btn:active {
+  background: var(--accent-soft);
+}
+
+/* ---------- LIVE STREAMING BIG-LETTER TRANSCRIPT CARD ---------- */
+.live-transcript-card {
+  background: var(--surface);
+  border: 2px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 0 0 4px var(--danger-soft);
+}
+
+.live-transcript-body {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.42;
+  color: var(--text);
+  min-height: 76px;
+  word-break: break-word;
+}
+
+.live-interim {
+  color: var(--accent-strong);
+}
+
+.live-placeholder {
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 18px;
+}
+
+.live-hint {
+  font-size: 13px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+/* ---------- SUMMARY DOCK ABOVE DICTATE BUTTON ---------- */
+.summary-dock {
+  padding: 10px 14px;
+  background: var(--surface-elevated);
+  border-top: 2px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.summary-dock-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.summary-dock-item strong {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.summary-dock-item.restriction {
+  color: var(--accent-strong);
+}
+
+.summary-dock-item.alert {
+  color: var(--danger);
+}
+
+/* ---------- OFFLINE KEYBOARD DICTATION TEXTAREA ---------- */
+.keyboard-dictation-box {
+  width: 100%;
+  min-height: 130px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-elevated);
+  font-size: 18px;
+  line-height: 1.45;
+  color: var(--text);
+  outline: none;
+  resize: vertical;
+}
+
+.keyboard-dictation-box:focus {
+  border-color: var(--accent);
+}
+
+/* ---------- USER GUIDE IN SETTINGS ---------- */
+.guide-card {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.guide-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.install-guide-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.install-platform-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--accent-strong);
+}
+
 /* ---------- FIELD MODE AMPLIFICATION ---------- */
 .field-mode .editor-title-input {
   font-size: 24px;

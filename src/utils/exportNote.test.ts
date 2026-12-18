@@ -55,20 +55,6 @@ describe('exportNote', () => {
     expect(txt).not.toContain('ред.');
   });
 
-  it('includes inspector profile & signature line when provided', () => {
-    const txt = formatNoteAsPlainText(sampleNote, {
-      includeTime: false,
-      profile: {
-        division: 'ПЧ-12',
-        section: 'ПД-3',
-        role: 'Дорожный мастер',
-        fullName: 'Иванов И.И.',
-      },
-    });
-    expect(txt).toContain('Подразделение: ПЧ-12, ПД-3');
-    expect(txt).toContain('Осмотр провёл: Дорожный мастер _______________ / Иванов И.И. /');
-  });
-
   it('includes timestamps and edited marker when includeTime is enabled', () => {
     const txt = formatNoteAsPlainText(sampleNote, { includeTime: true });
     expect(txt).toContain('[14:22]');

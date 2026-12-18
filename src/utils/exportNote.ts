@@ -1,10 +1,4 @@
-import {
-  getNoteDisplayTitle,
-  INSPECTION_TYPE_LABELS,
-  InspectionRemark,
-  InspectorProfile,
-  NoteItem,
-} from '../storage/db';
+import { getNoteDisplayTitle, InspectionRemark, NoteItem } from '../storage/db';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
@@ -13,7 +7,6 @@ import {
 
 export interface ExportOptions {
   includeTime: boolean;
-  profile?: InspectorProfile;
 }
 
 function formatRemarkTimeLabel(remark: InspectionRemark): string {
@@ -33,51 +26,18 @@ function makeSafeFilename(note: NoteItem, ext: string): string {
   return `${base || 'osmotr'}.${ext}`;
 }
 
-function buildPassportLines(note: NoteItem, profile?: InspectorProfile): string[] {
-  const lines: string[] = [];
-  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-  const typeLabel = note.passport?.inspectionType
-    ? INSPECTION_TYPE_LABELS[note.passport.inspectionType]
-    : '';
-
-  const headerParts = [`Дата: ${dateStr}`];
-  if (typeLabel) headerParts.push(`Вид: ${typeLabel}`);
-  lines.push(headerParts.join(' · '));
-
-  const unitParts: string[] = [];
-  if (profile?.division?.trim()) unitParts.push(profile.division.trim());
-  if (profile?.section?.trim()) unitParts.push(profile.section.trim());
-  if (unitParts.length > 0) lines.push(`Подразделение: ${unitParts.join(', ')}`);
-
-  const placeParts: string[] = [];
-  if (note.passport?.location?.trim()) placeParts.push(note.passport.location.trim());
-  if (note.passport?.trackInfo?.trim()) placeParts.push(`Путь: ${note.passport.trackInfo.trim()}`);
-  if (placeParts.length > 0) lines.push(`Участок: ${placeParts.join(' · ')}`);
-
-  return lines;
-}
-
-function buildSignatureLine(note: NoteItem, profile?: InspectorProfile): string {
-  const role = profile?.role?.trim() || 'Должность';
-  const name = profile?.fullName?.trim() || 'ФИО';
-  if (note.passport?.inspectionType === 'commission') {
-    return `Комиссия / Осмотр провёл: ${role} _______________ / ${name} /`;
-  }
-  return `Осмотр провёл: ${role} _______________ / ${name} /`;
-}
-
 /**
  * Formats the complete inspection note as clean, readable plain text.
  */
 export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): string {
   const title = getNoteDisplayTitle(note);
-  const passportLines = buildPassportLines(note, options.profile);
+  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
 
-  const lines: string[] = [title, ...passportLines, ''];
+  const lines: string[] = [title, `Дата осмотра: ${dateStr}`, ''];
 
   let index = 0;
   for (const group of note.groups) {
@@ -106,11 +66,6 @@ export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): s
     lines.push(`• с закрытием: ${summary.closuresCount}`);
   }
 
-  if (options.profile?.fullName?.trim() || options.profile?.role?.trim()) {
-    lines.push('');
-    lines.push(buildSignatureLine(note, options.profile));
-  }
-
   return lines.join('\n').trim();
 }
 
@@ -119,13 +74,12 @@ export function buildTxtBlob(note: NoteItem, options: ExportOptions): Blob {
   return new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' });
 }
 
-// ---------- LAZY OFFLINE CYRILLIC PDF GENERATION (DYNAMIC IMPORT!) ----------
+// ---------- LAZY OFFLINE CYRILLIC PDF GENERATION ----------
 
 let cachedFontBase64: { regular: string; bold: string } | null = null;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  // Safe 8 KB chunk avoids RangeError on older Android WebView / iOS WebKit
   const chunkSize = 0x2000;
   let binary = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -170,35 +124,35 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 16;
   const maxWidth = pageWidth - marginX * 2;
-  let y = 17;
+  let y = 18;
 
   const ensureSpace = (neededMm: number) => {
     if (y + neededMm > pageHeight - 16) {
       doc.addPage();
-      y = 17;
+      y = 18;
     }
   };
 
-  // Document title + passport header
   const title = getNoteDisplayTitle(note);
-  const passportLines = buildPassportLines(note, options.profile);
+  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
 
   doc.setFont('Roboto', 'bold');
-  doc.setFontSize(15.5);
+  doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
   const titleLines = doc.splitTextToSize(title, maxWidth);
   doc.text(titleLines, marginX, y);
-  y += titleLines.length * 6.6;
+  y += titleLines.length * 6.8;
 
   doc.setFont('Roboto', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
-  for (const pLine of passportLines) {
-    doc.text(pLine, marginX, y);
-    y += 4.6;
-  }
+  doc.text(`Дата осмотра: ${dateStr}`, marginX, y);
+  y += 5;
 
-  y += 1.5;
   doc.setDrawColor(234, 88, 12);
   doc.setLineWidth(0.7);
   doc.line(marginX, y, pageWidth - marginX, y);
@@ -211,9 +165,17 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
 
     if (group.objectName) {
       ensureSpace(11);
-      doc.setFillColor(group.highlighted ? 239 : 241, group.highlighted ? 246 : 245, group.highlighted ? 255 : 249);
+      doc.setFillColor(
+        group.highlighted ? 239 : 241,
+        group.highlighted ? 246 : 245,
+        group.highlighted ? 255 : 249
+      );
       doc.rect(marginX, y - 4.5, maxWidth, 7.5, 'F');
-      doc.setFillColor(group.highlighted ? 59 : 234, group.highlighted ? 130 : 88, group.highlighted ? 246 : 12);
+      doc.setFillColor(
+        group.highlighted ? 59 : 234,
+        group.highlighted ? 130 : 88,
+        group.highlighted ? 246 : 12
+      );
       doc.rect(marginX, y - 4.5, 1.5, 7.5, 'F');
 
       doc.setFont('Roboto', 'bold');
@@ -243,24 +205,15 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
         doc.rect(marginX, y - 4, maxWidth, blockHeight, 'F');
       }
 
-      // Color distinction: deep red for Closure, burnt orange-red for Restriction/ОДР, slate for Normal
-      if (isClosure) {
-        doc.setTextColor(185, 28, 28);
-      } else if (isRestriction) {
-        doc.setTextColor(194, 65, 12);
-      } else {
-        doc.setTextColor(100, 116, 139);
-      }
+      if (isClosure) doc.setTextColor(185, 28, 28);
+      else if (isRestriction) doc.setTextColor(194, 65, 12);
+      else doc.setTextColor(100, 116, 139);
       doc.setFont('Roboto', 'bold');
       doc.text(numLabel, marginX + 1, y);
 
-      if (isClosure) {
-        doc.setTextColor(185, 28, 28);
-      } else if (isRestriction) {
-        doc.setTextColor(194, 65, 12);
-      } else {
-        doc.setTextColor(15, 23, 42);
-      }
+      if (isClosure) doc.setTextColor(185, 28, 28);
+      else if (isRestriction) doc.setTextColor(194, 65, 12);
+      else doc.setTextColor(15, 23, 42);
       doc.setFont('Roboto', isClosure || isRestriction ? 'bold' : 'normal');
       doc.text(wrapped, marginX + 10, y);
       y += blockHeight;
@@ -269,12 +222,11 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
     y += 3;
   }
 
-  // Summary box + signature block
   const summary = computeNoteSummary(note.groups);
   const summaryLines =
     1 + (summary.restrictionsCount > 0 ? 1 : 0) + (summary.closuresCount > 0 ? 1 : 0);
   const boxHeight = summaryLines * 6 + 9;
-  ensureSpace(boxHeight + 22);
+  ensureSpace(boxHeight + 4);
 
   y += 2;
   doc.setFillColor(248, 250, 252);
@@ -304,23 +256,20 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
     doc.text(`• с закрытием: ${summary.closuresCount}`, marginX + 4, sy);
   }
 
-  // Official signature footer for ПЧ / ПУ-28 / ПУ-29 / ПУ-30 filing
-  y += boxHeight + 11;
-  doc.setFont('Roboto', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
-  doc.text(buildSignatureLine(note, options.profile), marginX, y);
-
   return doc.output('blob');
 }
 
-// ---------- LAZY OFFLINE GENUINE DOCX GENERATION (DYNAMIC IMPORT!) ----------
+// ---------- LAZY OFFLINE GENUINE DOCX GENERATION ----------
 
 export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Promise<Blob> {
   const { BorderStyle, Document, Packer, Paragraph, ShadingType, TextRun } = await import('docx');
 
   const title = getNoteDisplayTitle(note);
-  const passportLines = buildPassportLines(note, options.profile);
+  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
 
   const children = [
     new Paragraph({
@@ -335,24 +284,20 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
         }),
       ],
     }),
-    ...passportLines.map(
-      (line, i) =>
-        new Paragraph({
-          spacing: { after: i === passportLines.length - 1 ? 220 : 40 },
-          border:
-            i === passportLines.length - 1
-              ? { bottom: { color: 'EA580C', size: 12, style: BorderStyle.SINGLE } }
-              : undefined,
-          children: [
-            new TextRun({
-              text: line,
-              size: 20,
-              color: '475569',
-              font: 'Arial',
-            }),
-          ],
-        })
-    ),
+    new Paragraph({
+      spacing: { after: 220 },
+      border: {
+        bottom: { color: 'EA580C', size: 12, style: BorderStyle.SINGLE },
+      },
+      children: [
+        new TextRun({
+          text: `Дата осмотра: ${dateStr}`,
+          size: 20,
+          color: '475569',
+          font: 'Arial',
+        }),
+      ],
+    }),
   ];
 
   let index = 0;
@@ -488,21 +433,6 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
       })
     );
   }
-
-  // Signature block
-  children.push(
-    new Paragraph({
-      spacing: { before: 320 },
-      children: [
-        new TextRun({
-          text: buildSignatureLine(note, options.profile),
-          size: 21,
-          color: '0F172A',
-          font: 'Arial',
-        }),
-      ],
-    })
-  );
 
   const doc = new Document({ sections: [{ children }] });
   return Packer.toBlob(doc);

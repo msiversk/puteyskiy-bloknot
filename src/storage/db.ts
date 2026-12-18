@@ -1,35 +1,4 @@
-import { DEFAULT_RAILWAY_RULES, DictionaryRule } from '../data/railwayDictionary';
-import { detectDeviceProfile } from '../utils/deviceProfile';
-
 export type RemarkSeverity = 'normal' | 'restriction' | 'closure';
-
-export type InspectionType =
-  | 'current'
-  | 'commission'
-  | 'seasonal'
-  | 'isso'
-  | 'unscheduled';
-
-export const INSPECTION_TYPE_LABELS: Record<InspectionType, string> = {
-  current: 'Текущий обход',
-  commission: 'Комиссионный (КМО)',
-  seasonal: 'Сезонный осмотр',
-  isso: 'Осмотр ИССО',
-  unscheduled: 'Внеочередной',
-};
-
-export interface InspectionPassport {
-  inspectionType: InspectionType;
-  location: string;
-  trackInfo: string;
-}
-
-export interface InspectorProfile {
-  division: string;
-  section: string;
-  role: string;
-  fullName: string;
-}
 
 export interface InspectionRemark {
   id: string;
@@ -37,76 +6,45 @@ export interface InspectionRemark {
   createdAt: number;
   /** Set ONLY when edited more than 5 minutes after createdAt */
   editedAt?: number;
-  /** Neutral user highlight toggled via long-press */
+  /** Neutral user highlight toggled via long-press or Highlight button */
   highlighted?: boolean;
 }
 
 export interface InspectionGroup {
   id: string;
-  /** Empty string for ungrouped/general remarks at the start of a note */
+  /** Empty string for general remarks at the start of a note */
   objectName: string;
   createdAt: number;
-  /** Neutral user highlight for the whole block toggled via long-press */
+  /** Neutral user highlight for the whole block */
   highlighted?: boolean;
   remarks: InspectionRemark[];
 }
 
 export interface NoteItem {
   id: string;
-  /** User-entered title (empty means display auto date placeholder) */
+  /** User-entered title (empty displays auto date placeholder) */
   title: string;
-  passport?: InspectionPassport;
   groups: InspectionGroup[];
   createdAt: number;
   updatedAt: number;
   pinned?: boolean;
 }
 
-export type WhisperModelId =
-  | 'onnx-community/whisper-small'
-  | 'onnx-community/whisper-base'
-  | 'onnx-community/whisper-tiny';
 export type ThemeMode = 'auto' | 'light' | 'dark';
+export type FontSizeMode = 'normal' | 'large' | 'xlarge';
 
 export interface AppSettings {
-  selectedModel: WhisperModelId;
-  autoCorrect: boolean;
-  /** Start/stop beep volume 0..100, default 50 */
-  soundVolume: number;
+  fontSize: FontSizeMode;
   theme: ThemeMode;
-  fieldMode: boolean;
-  /** Optional stronger wind/train noise filter */
-  windFilter: boolean;
-  profile: InspectorProfile;
+  /** Start/stop chime volume 0..100, default 50 */
+  soundVolume: number;
 }
 
-export const DEFAULT_PROFILE: InspectorProfile = {
-  division: '',
-  section: '',
-  role: '',
-  fullName: '',
+export const DEFAULT_SETTINGS: AppSettings = {
+  fontSize: 'large',
+  theme: 'auto',
+  soundVolume: 50,
 };
-
-export const DEFAULT_PASSPORT: InspectionPassport = {
-  inspectionType: 'current',
-  location: '',
-  trackInfo: '',
-};
-
-export function createDefaultSettings(): AppSettings {
-  const { recommendedModel } = detectDeviceProfile();
-  return {
-    selectedModel: recommendedModel,
-    autoCorrect: true,
-    soundVolume: 50,
-    theme: 'auto',
-    fieldMode: false,
-    windFilter: false,
-    profile: { ...DEFAULT_PROFILE },
-  };
-}
-
-export const DEFAULT_SETTINGS: AppSettings = createDefaultSettings();
 
 export const EDIT_GRACE_PERIOD_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -177,16 +115,11 @@ function normalizeNoteRecord(raw: Record<string, unknown>): NoteItem {
   const id = typeof raw.id === 'string' ? raw.id : generateId();
   const title = typeof raw.title === 'string' ? raw.title : '';
   const pinned = Boolean(raw.pinned);
-  const passport =
-    raw.passport && typeof raw.passport === 'object'
-      ? { ...DEFAULT_PASSPORT, ...(raw.passport as Partial<InspectionPassport>) }
-      : undefined;
 
   if (Array.isArray(raw.groups)) {
     return {
       id,
       title,
-      passport,
       groups: raw.groups as InspectionGroup[],
       createdAt: now,
       updatedAt,
@@ -215,7 +148,7 @@ function normalizeNoteRecord(raw: Record<string, unknown>): NoteItem {
     }
   }
 
-  return { id, title, passport, groups, createdAt: now, updatedAt, pinned };
+  return { id, title, groups, createdAt: now, updatedAt, pinned };
 }
 
 // ---------- NOTES ----------
@@ -262,7 +195,6 @@ export function createEmptyNote(): NoteItem {
   return {
     id: generateId(),
     title: '',
-    passport: { ...DEFAULT_PASSPORT },
     groups: [],
     createdAt: now,
     updatedAt: now,
@@ -284,18 +216,20 @@ export function updateRemarkWithGrace(
   };
 }
 
-// ---------- SETTINGS & DICTIONARY ----------
+// ---------- SETTINGS ----------
 
 export async function loadSettings(): Promise<AppSettings> {
   const db = await openDB();
   const tx = db.transaction(STORE_SETTINGS, 'readonly');
   const row = await txDone(tx.objectStore(STORE_SETTINGS).get('appSettings'));
-  const defaults = createDefaultSettings();
-  if (!row?.value) return defaults;
+  if (!row?.value) return { ...DEFAULT_SETTINGS };
   return {
-    ...defaults,
-    ...row.value,
-    profile: { ...DEFAULT_PROFILE, ...(row.value.profile || {}) },
+    fontSize: row.value.fontSize ?? DEFAULT_SETTINGS.fontSize,
+    theme: row.value.theme ?? DEFAULT_SETTINGS.theme,
+    soundVolume:
+      typeof row.value.soundVolume === 'number'
+        ? row.value.soundVolume
+        : DEFAULT_SETTINGS.soundVolume,
   };
 }
 
@@ -303,32 +237,4 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_SETTINGS, 'readwrite');
   await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'appSettings', value: settings }));
-}
-
-export async function loadDictionaryRules(): Promise<DictionaryRule[]> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_SETTINGS, 'readonly');
-  const row = await txDone(tx.objectStore(STORE_SETTINGS).get('dictionaryRules'));
-
-  if (!row?.value || !Array.isArray(row.value)) {
-    return DEFAULT_RAILWAY_RULES.map((r) => ({ ...r, patterns: [...r.patterns] }));
-  }
-
-  const saved: DictionaryRule[] = row.value;
-  const savedMap = new Map(saved.map((r) => [r.id, r]));
-
-  const mergedBuiltins = DEFAULT_RAILWAY_RULES.map((def) => {
-    const existing = savedMap.get(def.id);
-    if (existing) return existing;
-    return { ...def, patterns: [...def.patterns] };
-  });
-
-  const customRules = saved.filter((r) => r.isCustom);
-  return [...customRules, ...mergedBuiltins];
-}
-
-export async function saveDictionaryRules(rules: DictionaryRule[]): Promise<void> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_SETTINGS, 'readwrite');
-  await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'dictionaryRules', value: rules }));
 }

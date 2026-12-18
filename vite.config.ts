@@ -11,7 +11,6 @@ export default defineConfig({
   base: './',
   resolve: {
     alias: {
-      // Strip 380 KB of unused optional jsPDF HTML/SVG renderer dependencies
       html2canvas: emptyStub,
       canvg: emptyStub,
       dompurify: emptyStub,
@@ -26,7 +25,7 @@ export default defineConfig({
         name: 'Путейский Блокнот',
         short_name: 'ПШ-Блокнот',
         description:
-          'Офлайн-заметки с голосовым вводом и путейским словарём для осмотров пути и ИССО',
+          'Простой блокнот с живым голосовым вводом и путейским автоисправлением для осмотров пути и ИССО',
         lang: 'ru',
         start_url: './',
         scope: './',
@@ -51,25 +50,7 @@ export default defineConfig({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        // Keep SW precache fast and lean (~1.5 MB): exclude 14 MB ORT WASM from atomic precache
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,mjs,ttf,webmanifest}'],
-        globIgnores: ['**/ort/*.wasm', '**/ort-wasm-*.wasm'],
-        runtimeCaching: [
-          {
-            urlPattern: /\/ort\/ort-wasm-.*\.(?:wasm|mjs)$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'ort-wasm-runtime',
-              expiration: {
-                maxEntries: 4,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-        ],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,ttf,webmanifest}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -79,10 +60,4 @@ export default defineConfig({
       },
     }),
   ],
-  worker: {
-    format: 'es',
-  },
-  optimizeDeps: {
-    exclude: ['@huggingface/transformers'],
-  },
 });
