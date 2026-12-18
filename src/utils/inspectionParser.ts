@@ -5,6 +5,7 @@ import {
   InspectionRemark,
   NoteItem,
   RemarkSeverity,
+  updateRemarkWithGrace,
 } from '../storage/db';
 import { applyRailwayCorrection } from './railwayCorrector';
 
@@ -507,4 +508,176 @@ export function getNotePreviewText(note: NoteItem): string {
     }
   }
   return parts.join(' ').trim();
+}
+
+/**
+ * Formats groups as the clean unified document body (exactly what recipients see,
+ * without the auto-calculated summary footer so totals recalculate live).
+ */
+export function formatGroupsAsDocumentBody(groups: InspectionGroup[]): string {
+  const lines: string[] = [];
+  let index = 0;
+
+  for (const group of groups) {
+    if (group.remarks.length === 0 && !group.objectName.trim()) continue;
+    if (group.objectName.trim()) {
+      lines.push(`${group.objectName.trim()}:`);
+    }
+    for (const remark of group.remarks) {
+      index += 1;
+      lines.push(`${index}. ${remark.text}`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').trim();
+}
+
+const NUMBERED_OR_BULLET_LINE_RE = /^(?:\d+[.)]\s+|[-•*—–]\s+)/;
+const TRAILING_SUMMARY_LINE_RE =
+  /^(?:-{3,}|—{2,}|итого\s+выявлено|•\s*с\s+(?:ограничением|закрытием)|дата\s+осмотра\s*:)/i;
+const OBJECT_HEADER_HINT_RE =
+  /^(?:стрелочн\w*\s+перевод|стрелк\w*|сп\s*№?\d|перегон|станци\w*|ст\.\s|путь\s*№?\d|\d+\s*путь|мост|труб\w*|переезд|искусственн\w*|иссо|\d{1,4}\s*км)/i;
+
+/**
+ * Parses an edited unified document text back into structured InspectionGroup[]
+ * while preserving existing timestamps, edit grace period (5 min), and highlights.
+ */
+export function parseDocumentBodyToGroups(
+  bodyText: string,
+  existingGroups: InspectionGroup[],
+  now: number = Date.now()
+): InspectionGroup[] {
+  const rawLines = bodyText.replace(/\r\n/g, '\n').split('\n');
+  const trimmedLines = rawLines.map((l) => l.trim());
+
+  interface DraftGroup {
+    objectName: string;
+    remarks: string[];
+  }
+
+  const drafts: DraftGroup[] = [];
+
+  const ensureCurrentDraft = (): DraftGroup => {
+    if (drafts.length === 0) {
+      drafts.push({ objectName: '', remarks: [] });
+    }
+    return drafts[drafts.length - 1];
+  };
+
+  for (let i = 0; i < trimmedLines.length; i += 1) {
+    const line = trimmedLines[i];
+    if (!line) continue;
+    if (TRAILING_SUMMARY_LINE_RE.test(line)) {
+      if (/^-{3,}|^итого\s+выявлено/i.test(line)) {
+        break;
+      }
+      continue;
+    }
+
+    const isNumberedOrBullet = NUMBERED_OR_BULLET_LINE_RE.test(line);
+    if (!isNumberedOrBullet) {
+      const endsWithColon = line.endsWith(':') && line.length > 1;
+      let nextNonEmpty = '';
+      for (let j = i + 1; j < trimmedLines.length; j += 1) {
+        if (trimmedLines[j]) {
+          nextNonEmpty = trimmedLines[j];
+          break;
+        }
+      }
+      const nextIsNumbered = Boolean(nextNonEmpty) && NUMBERED_OR_BULLET_LINE_RE.test(nextNonEmpty);
+      const looksLikeObjectHeader =
+        endsWithColon ||
+        (nextIsNumbered && line.length <= 90) ||
+        (OBJECT_HEADER_HINT_RE.test(line) && line.length <= 75 && !line.includes(','));
+
+      if (looksLikeObjectHeader) {
+        const cleanHeader = line.replace(/:+$/, '').trim();
+        drafts.push({ objectName: cleanHeader, remarks: [] });
+        continue;
+      }
+    }
+
+    const cleanRemark = line.replace(NUMBERED_OR_BULLET_LINE_RE, '').trim();
+    if (!cleanRemark) continue;
+    ensureCurrentDraft().remarks.push(cleanRemark);
+  }
+
+  // Filter empty drafts
+  const nonEmptyDrafts = drafts.filter((d) => d.objectName.length > 0 || d.remarks.length > 0);
+
+  // Match drafts back to existing groups to preserve group & remark metadata
+  const usedOldGroupIds = new Set<string>();
+  const usedOldRemarkIds = new Set<string>();
+
+  const allOldRemarks: InspectionRemark[] = existingGroups.flatMap((g) => g.remarks);
+
+  return nonEmptyDrafts.map((draft, draftIdx) => {
+    const normName = draft.objectName.trim().toLowerCase();
+
+    // Find matching existing group (exact name first, then positional fallback)
+    let matchedOldGroup = existingGroups.find(
+      (g) => !usedOldGroupIds.has(g.id) && g.objectName.trim().toLowerCase() === normName
+    );
+    if (!matchedOldGroup && draftIdx < existingGroups.length) {
+      const positional = existingGroups[draftIdx];
+      if (!usedOldGroupIds.has(positional.id)) {
+        matchedOldGroup = positional;
+      }
+    }
+    if (matchedOldGroup) {
+      usedOldGroupIds.add(matchedOldGroup.id);
+    }
+
+    const groupOldRemarks = matchedOldGroup ? matchedOldGroup.remarks : [];
+
+    // Pass 1: exact text match (within matched group first, then globally)
+    const resolvedRemarks: Array<InspectionRemark | null> = draft.remarks.map((text) => {
+      const exactInGroup = groupOldRemarks.find(
+        (r) => !usedOldRemarkIds.has(r.id) && r.text.trim() === text
+      );
+      if (exactInGroup) {
+        usedOldRemarkIds.add(exactInGroup.id);
+        return { ...exactInGroup };
+      }
+      const exactGlobal = allOldRemarks.find(
+        (r) => !usedOldRemarkIds.has(r.id) && r.text.trim() === text
+      );
+      if (exactGlobal) {
+        usedOldRemarkIds.add(exactGlobal.id);
+        return { ...exactGlobal };
+      }
+      return null;
+    });
+
+    // Pass 2: positional match within the matched group for edited lines
+    const remainingOldInGroup = groupOldRemarks.filter((r) => !usedOldRemarkIds.has(r.id));
+    let remainingCursor = 0;
+
+    const finalRemarks: InspectionRemark[] = draft.remarks.map((text, rIdx) => {
+      const exact = resolvedRemarks[rIdx];
+      if (exact) return exact;
+
+      if (remainingCursor < remainingOldInGroup.length) {
+        const oldRemark = remainingOldInGroup[remainingCursor];
+        remainingCursor += 1;
+        usedOldRemarkIds.add(oldRemark.id);
+        return updateRemarkWithGrace(oldRemark, text, now);
+      }
+
+      return {
+        id: generateId(),
+        text,
+        createdAt: now,
+      };
+    });
+
+    return {
+      id: matchedOldGroup ? matchedOldGroup.id : generateId(),
+      objectName: draft.objectName,
+      createdAt: matchedOldGroup ? matchedOldGroup.createdAt : now,
+      highlighted: matchedOldGroup?.highlighted,
+      remarks: finalRemarks,
+    };
+  });
 }

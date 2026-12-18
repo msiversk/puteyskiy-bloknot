@@ -397,65 +397,31 @@ button {
   gap: 8px;
 }
 
-.note-swipe-wrapper {
-  position: relative;
-  border-radius: var(--radius);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.note-swipe-actions {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 144px;
-  display: flex;
-  z-index: 1;
-}
-
-.swipe-action-btn {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.swipe-action-btn.share {
-  background: var(--accent);
-}
-
-.swipe-action-btn.delete {
-  background: var(--danger);
-}
-
 .note-card {
   position: relative;
-  z-index: 2;
   width: 100%;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1.5px solid var(--border);
   border-radius: var(--radius);
   padding: 12px 14px;
   text-align: left;
-  transition: border-color 0.15s ease, transform 0.2s ease, background 0.15s ease;
+  transition: border-color 0.14s ease, transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
   box-shadow: var(--shadow-sm);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  touch-action: pan-y;
+  flex-shrink: 0;
 }
 
 .note-card.active {
+  border-color: var(--border-strong);
+}
+
+.note-card.opening {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 12px rgba(234, 88, 12, 0.18);
+  transform: scale(0.985);
 }
 
 .note-card.selected-for-action {
@@ -779,46 +745,184 @@ button {
   flex-wrap: wrap;
 }
 
-/* ---------- OBJECT GROUP CARDS ---------- */
-.object-card {
+/* ---------- UNIFIED DOCUMENT SHEET (INSIDE INSPECTION) ---------- */
+.doc-sheet {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow: hidden;
   box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  overflow: hidden;
 }
 
-.object-card.highlighted {
+.doc-sheet.is-recording {
+  border-color: var(--accent);
+}
+
+.doc-sheet-header {
+  padding: 16px 16px 13px;
+  border-bottom: 2px solid var(--accent);
+}
+
+.doc-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-section {
+  border-bottom: 1px solid var(--border);
+  transition: background 0.15s ease;
+}
+
+.doc-section:last-child {
+  border-bottom: none;
+}
+
+.doc-section.highlighted {
   background: var(--highlight-bg);
-  border-color: var(--highlight-border);
 }
 
-.object-card.focus-active {
-  border: 2px solid var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+.doc-section.focus-active {
+  background: rgba(234, 88, 12, 0.04);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.object-card.focus-previous {
-  border: 1.5px solid var(--border-strong);
-  opacity: 0.92;
+.doc-section.focus-previous {
+  opacity: 0.85;
 }
 
-.object-card-header {
+.doc-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  background: var(--surface-elevated);
-  border-bottom: 1px solid var(--border);
-  border-left: 4px solid var(--accent);
+  padding: 12px 14px 6px 14px;
+  border-left: 3px solid var(--accent);
   user-select: none;
 }
 
-.object-card.highlighted .object-card-header {
-  background: var(--highlight-bg);
+.doc-section.highlighted .doc-section-header {
   border-left-color: var(--highlight-border);
+}
+
+.doc-sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px dashed var(--border);
+  background: var(--surface-elevated);
+}
+
+.doc-inline-btn {
+  flex: 1;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.doc-inline-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--accent-strong);
+}
+
+/* ---------- UNIFIED DOCUMENT PREVIEW & DIRECT EDIT MODAL ---------- */
+.doc-modal-sheet {
+  max-width: 640px;
+  height: min(92vh, 780px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-modal-hint {
+  padding: 8px 18px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-modal-paper {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px 12px;
+  overflow-y: auto;
+  background: var(--surface);
+}
+
+.doc-modal-title-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--text);
+  padding: 0 0 4px;
+}
+
+.doc-modal-date {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 2px solid var(--accent);
+}
+
+.doc-modal-textarea {
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 15.5px;
+  line-height: 1.55;
+  font-family: inherit;
+  padding: 2px 0;
+}
+
+.doc-modal-summary {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.doc-modal-summary-line.restriction {
+  color: var(--accent-text);
+}
+
+.doc-modal-summary-line.closure {
+  color: var(--danger);
+}
+
+.doc-modal-footer {
+  padding: 12px 18px calc(12px + var(--safe-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .object-name-input {
@@ -1896,6 +2000,14 @@ button {
 .status-tag.pending {
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.font-large .doc-modal-textarea {
+  font-size: 17.5px;
+}
+
+.font-xlarge .doc-modal-textarea {
+  font-size: 19.5px;
 }
 
 /* ---------- TOAST ---------- */

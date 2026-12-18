@@ -5,7 +5,9 @@ import {
   cleanWhisperHallucinations,
   computeNoteSummary,
   detectRemarkSeverity,
+  formatGroupsAsDocumentBody,
   parseDictationToSegments,
+  parseDocumentBodyToGroups,
 } from './inspectionParser';
 
 describe('inspectionParser', () => {
@@ -154,5 +156,65 @@ describe('inspectionParser', () => {
     expect(detectRemarkSeverity('Закрыть люк лотка')).toBe('normal');
     expect(detectRemarkSeverity('ОДР в 2040 км ПК2')).toBe('restriction');
     expect(detectRemarkSeverity('Излом рельса в стыке')).toBe('restriction');
+  });
+
+  it('round-trips unified document text editing while preserving timestamps and highlights', () => {
+    const t0 = 1700000000000;
+    const tLater = t0 + 10 * 60 * 1000;
+    const initial = [
+      {
+        id: 'g1',
+        objectName: 'Стрелочный перевод №5',
+        createdAt: t0,
+        highlighted: true,
+        remarks: [
+          { id: 'r1', text: 'По ПШ уширение +6 мм', createdAt: t0, highlighted: true },
+          { id: 'r2', text: 'Ограничение скорости 40 км/ч', createdAt: t0 },
+        ],
+      },
+      {
+        id: 'g2',
+        objectName: '142 км ПК3',
+        createdAt: t0,
+        remarks: [{ id: 'r3', text: 'Просадка 12 мм', createdAt: t0 }],
+      },
+    ];
+
+    const body = formatGroupsAsDocumentBody(initial);
+    expect(body).toContain('Стрелочный перевод №5:');
+    expect(body).toContain('1. По ПШ уширение +6 мм');
+    expect(body).toContain('3. Просадка 12 мм');
+
+    const edited = [
+      'Стрелочный перевод №5:',
+      '1. По ПШ уширение +8 мм',
+      '2. Ограничение скорости 40 км/ч',
+      '',
+      '142 км ПК3:',
+      '3. Просадка 12 мм',
+      '4. Закрытие движения по 1 пути',
+      '---',
+      'Итого выявлено замечаний: 4',
+    ].join('\n');
+
+    const parsed = parseDocumentBodyToGroups(edited, initial, tLater);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].id).toBe('g1');
+    expect(parsed[0].highlighted).toBe(true);
+    expect(parsed[0].remarks[0].id).toBe('r1');
+    expect(parsed[0].remarks[0].text).toBe('По ПШ уширение +8 мм');
+    expect(parsed[0].remarks[0].createdAt).toBe(t0);
+    expect(parsed[0].remarks[0].editedAt).toBe(tLater);
+    expect(parsed[0].remarks[0].highlighted).toBe(true);
+    expect(parsed[0].remarks[1].id).toBe('r2');
+    expect(parsed[0].remarks[1].editedAt).toBeUndefined();
+    expect(parsed[1].remarks).toHaveLength(2);
+    expect(parsed[1].remarks[0].id).toBe('r3');
+    expect(parsed[1].remarks[1].text).toBe('Закрытие движения по 1 пути');
+    expect(computeNoteSummary(parsed)).toEqual({
+      totalRemarks: 4,
+      restrictionsCount: 1,
+      closuresCount: 1,
+    });
   });
 });

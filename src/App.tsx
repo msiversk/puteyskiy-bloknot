@@ -48,7 +48,8 @@ export const App: React.FC = () => {
   const [openModal, setOpenModal] = useState<'settings' | 'share' | null>(null);
   const [shareNoteId, setShareNoteId] = useState<string | null>(null);
   const [selectedListNoteId, setSelectedListNoteId] = useState<string | null>(null);
-  const [swipedListNoteId, setSwipedListNoteId] = useState<string | null>(null);
+  const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
+  const openTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -373,7 +374,6 @@ export const App: React.FC = () => {
           className="notes-list"
           onClick={() => {
             if (selectedListNoteId) setSelectedListNoteId(null);
-            if (swipedListNoteId) setSwipedListNoteId(null);
           }}
         >
           {filteredNotes.length === 0 ? (
@@ -392,29 +392,28 @@ export const App: React.FC = () => {
                 key={note.id}
                 note={note}
                 isActive={note.id === activeNoteId}
+                isOpening={note.id === openingNoteId}
                 isSelectedForAction={note.id === selectedListNoteId}
-                isSwipedOpen={note.id === swipedListNoteId}
                 onOpen={() => {
-                  setActiveNoteId(note.id);
-                  setNewlyCreatedNoteId(null);
+                  if (openTimerRef.current) {
+                    window.clearTimeout(openTimerRef.current);
+                    openTimerRef.current = null;
+                  }
                   setSelectedListNoteId(null);
-                  setSwipedListNoteId(null);
-                  setMobileEditorOpen(true);
+                  setOpeningNoteId(note.id);
+                  openTimerRef.current = window.setTimeout(() => {
+                    openTimerRef.current = null;
+                    setActiveNoteId(note.id);
+                    setNewlyCreatedNoteId(null);
+                    setOpeningNoteId(null);
+                    setMobileEditorOpen(true);
+                  }, 190);
                 }}
                 onSelectForAction={() => setSelectedListNoteId(note.id)}
                 onClearSelection={() => setSelectedListNoteId(null)}
-                onSwipeOpen={() => setSwipedListNoteId(note.id)}
-                onSwipeClose={() => {
-                  if (swipedListNoteId === note.id) setSwipedListNoteId(null);
-                }}
                 onShare={() => {
                   setShareNoteId(note.id);
                   setOpenModal('share');
-                }}
-                onDelete={() => {
-                  if (window.confirm(`Удалить осмотр «${getNoteDisplayTitle(note)}»?`)) {
-                    handleDeleteNote(note.id);
-                  }
                 }}
               />
             ))

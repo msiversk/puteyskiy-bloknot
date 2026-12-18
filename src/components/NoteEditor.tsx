@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
+  FileText,
   FolderPlus,
   Highlighter,
   Keyboard,
@@ -31,6 +32,7 @@ import {
 } from '../utils/inspectionParser';
 import { LiveSpeechSession, startLiveSpeech } from '../utils/liveSpeech';
 import { useScreenWakeLock } from '../utils/wakeLock';
+import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 export interface UndoSnapshot {
   noteId: string;
@@ -134,6 +136,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const [keyboardModalOpen, setKeyboardModalOpen] = useState(false);
   const [keyboardDraft, setKeyboardDraft] = useState('');
+  const [docModalOpen, setDocModalOpen] = useState(false);
 
   const [activeRemarkId, setActiveRemarkId] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -145,7 +148,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [backSwipeX, setBackSwipeX] = useState(0);
 
   const handleEditorTouchStart = (e: React.TouchEvent) => {
-    if (isRecording || keyboardModalOpen || !e.touches || e.touches.length !== 1) return;
+    if (isRecording || keyboardModalOpen || docModalOpen || !e.touches || e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
     if (
       target &&
@@ -552,6 +555,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
         <div className="icon-actions" style={{ marginLeft: 'auto', flexShrink: 0 }}>
           <button
+            className="icon-btn"
+            onClick={() => {
+              setOverflowOpen(false);
+              setDocModalOpen(true);
+            }}
+            disabled={isRecording}
+            title="Открыть и отредактировать весь осмотр единым текстом"
+          >
+            <FileText size={18} />
+            <span>Документ</span>
+          </button>
+
+          <button
             className="icon-btn accent"
             onClick={onOpenShare}
             disabled={isRecording}
@@ -611,38 +627,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         )}
       </header>
 
-      {/* MAIN SCROLL AREA */}
+      {/* MAIN SCROLL AREA — UNIFIED DOCUMENT SHEET */}
       <div
         className="editor-scroll"
         onClick={() => {
           if (overflowOpen) setOverflowOpen(false);
         }}
       >
-        {/* TITLE & DATE (HIDDEN DURING FOCUS DICTATION SO 2 OBJECTS + BIG LIVE TEXT STAND OUT) */}
-        {!isRecording && (
-          <div className="editor-header-card">
-            <input
-              ref={titleInputRef}
-              className="editor-title-input"
-              value={note.title}
-              onChange={(e) => onUpdateNote({ title: e.target.value })}
-              placeholder={datePlaceholder}
-            />
-            <div className="editor-status-row">
-              <span>Дата: {dateLabel}</span>
-              <div className="editor-badges">
-                <span className="stat-chip">Замечаний: {summary.totalRemarks}</span>
-                {summary.restrictionsCount > 0 && (
-                  <span className="stat-chip restriction">Огр/ОДР: {summary.restrictionsCount}</span>
-                )}
-                {summary.closuresCount > 0 && (
-                  <span className="stat-chip alert">Закр: {summary.closuresCount}</span>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* HIDDEN EARLIER OBJECTS NOTICE DURING DICTATION */}
         {isRecording && numberedGroups.length > visibleGroups.length && (
           <div className="focus-hint">
@@ -651,193 +642,241 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </div>
         )}
 
-        {/* OBJECT GROUP CARDS */}
-        {visibleGroups.length === 0 && !isRecording ? (
-          <div className="empty-state" style={{ padding: '36px 20px' }}>
-            <Mic size={40} style={{ color: 'var(--accent)' }} />
-            <h3>Заметка готова к осмотру</h3>
-            <p>
-              Нажмите большую кнопку <strong>«Диктовать»</strong> внизу и говорите. Слова сразу
-              появятся на экране крупными буквами.
-            </p>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => handleAddManualRemark()}
-            >
-              <Plus size={17} />
-              Написать вручную
-            </button>
-          </div>
-        ) : (
-          visibleGroups.map(({ group, items }, idx) => {
-            const isCurrentFocus = isRecording && idx === visibleGroups.length - 1;
-            const isPrevFocus = isRecording && idx < visibleGroups.length - 1;
+        <article className={`doc-sheet ${isRecording ? 'is-recording' : ''}`}>
+          {/* DOCUMENT HEADER: TITLE & DATE */}
+          {!isRecording && (
+            <div className="doc-sheet-header">
+              <input
+                ref={titleInputRef}
+                className="editor-title-input"
+                value={note.title}
+                onChange={(e) => onUpdateNote({ title: e.target.value })}
+                placeholder={datePlaceholder}
+              />
+              <div className="editor-status-row">
+                <span>Дата: {dateLabel}</span>
+                <div className="editor-badges">
+                  <span className="stat-chip">Замечаний: {summary.totalRemarks}</span>
+                  {summary.restrictionsCount > 0 && (
+                    <span className="stat-chip restriction">Огр/ОДР: {summary.restrictionsCount}</span>
+                  )}
+                  {summary.closuresCount > 0 && (
+                    <span className="stat-chip alert">Закр: {summary.closuresCount}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
-            return (
-              <section
-                key={group.id}
-                className={[
-                  'object-card',
-                  group.highlighted ? 'highlighted' : '',
-                  isCurrentFocus ? 'focus-active' : '',
-                  isPrevFocus ? 'focus-previous' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
+          {/* DOCUMENT BODY: CONTINUOUS SECTIONS WITHOUT CARD BOXES */}
+          {visibleGroups.length === 0 && !isRecording ? (
+            <div className="empty-state" style={{ padding: '32px 16px' }}>
+              <Mic size={40} style={{ color: 'var(--accent)' }} />
+              <h3>Заметка готова к осмотру</h3>
+              <p>
+                Нажмите большую кнопку <strong>«Диктовать»</strong> внизу и говорите. Слова сразу
+                появятся на экране крупными буквами.
+              </p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => handleAddManualRemark()}
               >
-                {(group.objectName || !isRecording) && (
-                  <div
-                    className="object-card-header"
-                    onPointerDown={(e) =>
-                      startLongPress(e, () => toggleGroupHighlight(group.id))
-                    }
-                    onPointerMove={moveLongPress}
-                    onPointerUp={cancelLongPress}
-                    onPointerCancel={cancelLongPress}
+                <Plus size={17} />
+                Написать вручную
+              </button>
+            </div>
+          ) : (
+            <div className="doc-sections">
+              {visibleGroups.map(({ group, items }, idx) => {
+                const isCurrentFocus = isRecording && idx === visibleGroups.length - 1;
+                const isPrevFocus = isRecording && idx < visibleGroups.length - 1;
+
+                return (
+                  <section
+                    key={group.id}
+                    className={[
+                      'doc-section',
+                      group.highlighted ? 'highlighted' : '',
+                      isCurrentFocus ? 'focus-active' : '',
+                      isPrevFocus ? 'focus-previous' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                   >
-                    <input
-                      className="object-name-input"
-                      value={group.objectName}
-                      disabled={isRecording}
-                      placeholder="Общие замечания (нажмите, чтобы указать стрелку/путь)"
-                      onChange={(e) => handleRenameGroup(group.id, e.target.value)}
-                    />
-                    <div className="object-header-meta">
-                      <span className="object-count-pill">{items.length}</span>
-                      {!isRecording && (
-                        <>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            style={{ height: 34, minWidth: 34, padding: 0 }}
-                            onClick={() => toggleGroupHighlight(group.id)}
-                            title="Выделить весь блок"
-                          >
-                            <Highlighter
-                              size={15}
-                              style={{
-                                color: group.highlighted
-                                  ? 'var(--highlight-border)'
-                                  : 'var(--text-muted)',
-                              }}
-                            />
-                          </button>
-                          {items.length === 0 && (
-                            <button
-                              type="button"
-                              className="icon-btn danger"
-                              style={{ height: 34, minWidth: 34, padding: 0 }}
-                              onClick={() => handleDeleteGroup(group.id)}
-                              title="Удалить пустой блок"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="remarks-list">
-                  {items.map(({ num, remark }) => {
-                    const severity = detectRemarkSeverity(remark.text);
-                    const isClosure = severity === 'closure';
-                    const isRestriction = severity === 'restriction';
-                    const isEditingThis = !isRecording && activeRemarkId === remark.id;
-
-                    return (
+                    {(group.objectName || !isRecording) && (
                       <div
-                        key={remark.id}
-                        className={[
-                          'remark-row',
-                          isClosure ? 'is-closure' : '',
-                          isRestriction ? 'is-restriction' : '',
-                          remark.highlighted ? 'highlighted' : '',
-                          isEditingThis ? 'editing' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
+                        className="doc-section-header"
                         onPointerDown={(e) =>
-                          startLongPress(e, () => toggleRemarkHighlight(group.id, remark.id))
+                          startLongPress(e, () => toggleGroupHighlight(group.id))
                         }
                         onPointerMove={moveLongPress}
                         onPointerUp={cancelLongPress}
                         onPointerCancel={cancelLongPress}
                       >
-                        <div className="remark-row-main">
-                          <span className="remark-num">
-                            {String(num).padStart(2, '0')}
-                          </span>
-
-                          <AutoTextarea
-                            value={remark.text}
-                            disabled={isRecording}
-                            fontSize={fontSize}
-                            placeholder="Введите замечание..."
-                            textareaRef={(el) => {
-                              if (el) remarkInputRefs.current.set(remark.id, el);
-                              else remarkInputRefs.current.delete(remark.id);
-                            }}
-                            onFocus={() => {
-                              if (!isRecording) setActiveRemarkId(remark.id);
-                            }}
-                            onChange={(val) => handleEditRemark(group.id, remark.id, val)}
-                          />
-
-                          <span className="remark-time">
-                            {formatTimeHM(remark.createdAt)}
-                            {remark.editedAt && (
-                              <span className="remark-time-edited">
-                                ред. {formatTimeHM(remark.editedAt)}
-                              </span>
-                            )}
-                          </span>
+                        <input
+                          className="object-name-input"
+                          value={group.objectName}
+                          disabled={isRecording}
+                          placeholder="Общие замечания (нажмите, чтобы указать стрелку/путь)"
+                          onChange={(e) => handleRenameGroup(group.id, e.target.value)}
+                        />
+                        <div className="object-header-meta">
+                          <span className="object-count-pill">{items.length}</span>
+                          {!isRecording && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ height: 32, minWidth: 32, padding: 0 }}
+                                onClick={() => handleAddManualRemark(group.id)}
+                                title="Добавить замечание в этот раздел"
+                                aria-label="Добавить замечание в этот раздел"
+                              >
+                                <Plus size={16} style={{ color: 'var(--accent-strong)' }} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ height: 32, minWidth: 32, padding: 0 }}
+                                onClick={() => toggleGroupHighlight(group.id)}
+                                title="Выделить весь раздел"
+                                aria-label="Выделить весь раздел"
+                              >
+                                <Highlighter
+                                  size={15}
+                                  style={{
+                                    color: group.highlighted
+                                      ? 'var(--highlight-border)'
+                                      : 'var(--text-muted)',
+                                  }}
+                                />
+                              </button>
+                              {items.length === 0 && (
+                                <button
+                                  type="button"
+                                  className="icon-btn danger"
+                                  style={{ height: 32, minWidth: 32, padding: 0 }}
+                                  onClick={() => handleDeleteGroup(group.id)}
+                                  title="Удалить пустой раздел"
+                                  aria-label="Удалить пустой раздел"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </>
+                          )}
                         </div>
-
-                        {/* Clean 2-button row bar: ONLY Выделить and Удалить */}
-                        {isEditingThis && (
-                          <div className="remark-actions">
-                            <button
-                              type="button"
-                              className={`mini-btn ${remark.highlighted ? 'highlight-on' : ''}`}
-                              onClick={() => toggleRemarkHighlight(group.id, remark.id)}
-                            >
-                              <Highlighter size={14} />
-                              {remark.highlighted ? 'Снять выделение' : 'Выделить'}
-                            </button>
-
-                            <button
-                              type="button"
-                              className="mini-btn danger"
-                              onClick={() => handleDeleteRemark(group.id, remark.id)}
-                            >
-                              <Trash2 size={14} />
-                              Удалить
-                            </button>
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    )}
 
-                {/* "+ Добавить замечание" lives RIGHT INSIDE each specific object card */}
-                {!isRecording && (
-                  <button
-                    type="button"
-                    className="card-add-remark-btn"
-                    onClick={() => handleAddManualRemark(group.id)}
-                  >
-                    <Plus size={16} />
-                    Добавить замечание
-                  </button>
-                )}
-              </section>
-            );
-          })
-        )}
+                    <div className="remarks-list">
+                      {items.map(({ num, remark }) => {
+                        const severity = detectRemarkSeverity(remark.text);
+                        const isClosure = severity === 'closure';
+                        const isRestriction = severity === 'restriction';
+                        const isEditingThis = !isRecording && activeRemarkId === remark.id;
+
+                        return (
+                          <div
+                            key={remark.id}
+                            className={[
+                              'remark-row',
+                              isClosure ? 'is-closure' : '',
+                              isRestriction ? 'is-restriction' : '',
+                              remark.highlighted ? 'highlighted' : '',
+                              isEditingThis ? 'editing' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                            onPointerDown={(e) =>
+                              startLongPress(e, () => toggleRemarkHighlight(group.id, remark.id))
+                            }
+                            onPointerMove={moveLongPress}
+                            onPointerUp={cancelLongPress}
+                            onPointerCancel={cancelLongPress}
+                          >
+                            <div className="remark-row-main">
+                              <span className="remark-num">{num}.</span>
+
+                              <AutoTextarea
+                                value={remark.text}
+                                disabled={isRecording}
+                                fontSize={fontSize}
+                                placeholder="Введите замечание..."
+                                textareaRef={(el) => {
+                                  if (el) remarkInputRefs.current.set(remark.id, el);
+                                  else remarkInputRefs.current.delete(remark.id);
+                                }}
+                                onFocus={() => {
+                                  if (!isRecording) setActiveRemarkId(remark.id);
+                                }}
+                                onChange={(val) => handleEditRemark(group.id, remark.id, val)}
+                              />
+
+                              <span className="remark-time">
+                                {formatTimeHM(remark.createdAt)}
+                                {remark.editedAt && (
+                                  <span className="remark-time-edited">
+                                    ред. {formatTimeHM(remark.editedAt)}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+
+                            {isEditingThis && (
+                              <div className="remark-actions">
+                                <button
+                                  type="button"
+                                  className={`mini-btn ${remark.highlighted ? 'highlight-on' : ''}`}
+                                  onClick={() => toggleRemarkHighlight(group.id, remark.id)}
+                                >
+                                  <Highlighter size={14} />
+                                  {remark.highlighted ? 'Снять выделение' : 'Выделить'}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  className="mini-btn danger"
+                                  onClick={() => handleDeleteRemark(group.id, remark.id)}
+                                >
+                                  <Trash2 size={14} />
+                                  Удалить
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+
+          {/* SUBTLE INLINE FOOTER ACTIONS ON THE DOCUMENT SHEET */}
+          {!isRecording && visibleGroups.length > 0 && (
+            <div className="doc-sheet-actions">
+              <button
+                type="button"
+                className="doc-inline-btn"
+                onClick={() => handleAddManualRemark()}
+              >
+                <Plus size={16} />
+                Замечание
+              </button>
+              <button
+                type="button"
+                className="doc-inline-btn"
+                onClick={handleAddManualObject}
+              >
+                <FolderPlus size={16} />
+                Новый объект
+              </button>
+            </div>
+          )}
+        </article>
 
         {/* LIVE STREAMING BIG-LETTER DICTATION BOX */}
         {isRecording && (
@@ -868,19 +907,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               <strong>«новая строка»</strong>
             </div>
           </section>
-        )}
-
-        {/* ONLY "+ Новый объект" below the cards */}
-        {!isRecording && visibleGroups.length > 0 && (
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ width: '100%', height: 46, fontSize: 15 }}
-            onClick={handleAddManualObject}
-          >
-            <FolderPlus size={18} />
-            Новый объект (стрелка, путь, мост…)
-          </button>
         )}
       </div>
 
@@ -952,6 +978,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </>
         )}
       </div>
+
+      {/* UNIFIED DOCUMENT PREVIEW & DIRECT-EDIT MODAL */}
+      {docModalOpen && (
+        <DocumentPreviewModal
+          note={note}
+          onApplyEdits={(patch) => {
+            onUpdateNote(patch);
+            onNotify('Изменения сохранены в осмотр');
+          }}
+          onSaveAndShare={(patch) => {
+            onUpdateNote(patch);
+            setDocModalOpen(false);
+            onOpenShare();
+          }}
+          onClose={() => setDocModalOpen(false)}
+        />
+      )}
 
       {/* OFFLINE KEYBOARD-MIC FALLBACK MODAL (USES IPHONE/ANDROID BUILT-IN OFFLINE KEYBOARD MIC) */}
       {keyboardModalOpen && (
