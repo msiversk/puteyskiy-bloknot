@@ -1,0 +1,858 @@
+import { BASE_WHISPER_RAILWAY_PROMPT, DictionaryRule } from '../data/railwayDictionary';
+
+export interface CorrectionResult {
+  text: string;
+  changesCount: number;
+  appliedTerms: string[];
+}
+
+const WORD_CHAR_RE = /[а-яёa-z0-9]/i;
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildBoundaryRegex(phrase: string): RegExp {
+  const escaped = escapeRegex(phrase.trim()).replace(/\s+/g, '\\s+');
+  return new RegExp(`(^|[^а-яёa-z0-9])(${escaped})(?=$|[^а-яёa-z0-9])`, 'gi');
+}
+
+// ============================================================================
+// LAYER 0: PRECOMPILED RULE CACHE (WeakMap — zero repeated RegExp compilation)
+// ============================================================================
+
+interface CompiledDictionaryEntry {
+  regex: RegExp;
+  replacement: string;
+  isAllCapsOrAcronym: boolean;
+}
+
+const compiledRulesCache = new WeakMap<DictionaryRule[], CompiledDictionaryEntry[]>();
+
+function getCompiledRules(rules: DictionaryRule[]): CompiledDictionaryEntry[] {
+  const cached = compiledRulesCache.get(rules);
+  if (cached) return cached;
+
+  const pairs: Array<{ pattern: string; replacement: string; isCustom: boolean }> = [];
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    const rep = rule.replacement.trim();
+    if (!rep) continue;
+    for (const pat of rule.patterns) {
+      const cleaned = pat.trim();
+      if (!cleaned) continue;
+      if (cleaned.toLowerCase() === rep.toLowerCase() && cleaned === rep) continue;
+      pairs.push({
+        pattern: cleaned,
+        replacement: rep,
+        isCustom: Boolean(rule.isCustom),
+      });
+    }
+  }
+
+  pairs.sort((a, b) => {
+    if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
+    return b.pattern.length - a.pattern.length;
+  });
+
+  const compiled: CompiledDictionaryEntry[] = pairs.map(({ pattern, replacement }) => ({
+    regex: buildBoundaryRegex(pattern),
+    replacement,
+    isAllCapsOrAcronym:
+      replacement === replacement.toUpperCase() && WORD_CHAR_RE.test(replacement),
+  }));
+
+  compiledRulesCache.set(rules, compiled);
+  return compiled;
+}
+
+// ============================================================================
+// LAYER 1: MORPHOLOGICAL STEM RULES (PRESERVING RUSSIAN CASE ENDINGS)
+// ============================================================================
+
+function preserveInitialCase(sourceWord: string, replacement: string): string {
+  if (!sourceWord || !replacement) return replacement;
+  const first = sourceWord[0];
+  if (first === first.toUpperCase() && first !== first.toLowerCase()) {
+    return replacement[0].toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
+}
+
+function applyMorphologicalStemRules(input: string, applied: Set<string>): string {
+  let out = input;
+
+  // 1. Контррельс (all cases: контрельсе -> контррельсе, контроль рельса -> контррельса)
+  out = out.replace(
+    /(^|[^а-яё])(?:контр[\s-]?|контрол[ья]?[\s-]?|контра[\s-]?)рел[ь]?с([а-яё]{0,4})(?=$|[^а-яё])/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      const rep = preserveInitialCase(orig, `контррельс${end}`);
+      if (orig === rep) return full;
+      applied.add('контррельс');
+      return `${p1}${rep}`;
+    }
+  );
+
+  // 2. "в стыку" -> "в стыке" and "с такого равного/рамного реальса" -> "стыкового рамного рельса"
+  out = out.replace(/(^|[^а-яё])(в\s+стыку)(?=$|[^а-яё])/gi, (_m, p1: string, phrase: string) => {
+    applied.add('в стыке');
+    return `${p1}${preserveInitialCase(phrase, 'в стыке')}`;
+  });
+  out = out.replace(
+    /(^|[^а-яё])с\s+такого\s+(рамн|равн|ранн|реа?ль?с|болт|зазор|наклад)/gi,
+    (_m, p1: string, next: string) => {
+      applied.add('стыкового');
+      return `${p1}стыкового ${next}`;
+    }
+  );
+
+  // 3. Рамный рельс (all cases + Whisper "реальс*" / "равн*" / "ранн*")
+  out = out.replace(
+    /(^|[^а-яё])(равн|ранн|рамн)(ый|ого|ому|ым|ом|ые|ых|ыми)\s+реа?ль?с([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, stem: string, adjEnd: string, nounEnd: string) => {
+      const orig = full.slice(p1.length);
+      const rep = preserveInitialCase(orig, `рамн${adjEnd} рельс${nounEnd}`);
+      if (orig === rep) return full;
+      if (stem.toLowerCase() !== 'рамн' || /реаль/i.test(orig)) {
+        applied.add('рамный рельс');
+      }
+      return `${p1}${rep}`;
+    }
+  );
+
+  // 4. Полочка (левого/правого) остряка — preserves side!
+  out = out.replace(
+    /(^|[^а-яё])(палочк)([аиуе])\s+(?:(левого|правого)\s+)?([ао]стр[яи][кга-яё]{1,4})(?=$|[^а-яё])/gi,
+    (full, p1: string, _w: string, end: string, side: string | undefined, ost: string) => {
+      const orig = full.slice(p1.length);
+      const fixedOst = ost.replace(/^[ао]стр[яи][кг]/i, 'остряк');
+      const phrase = side
+        ? `полочк${end} ${side} ${fixedOst}`
+        : `полочк${end} ${fixedOst}`;
+      applied.add('полочка остряка');
+      return `${p1}${preserveInitialCase(orig, phrase)}`;
+    }
+  );
+
+  // 5. Стрелочная перевод -> Стрелочный перевод (gender agreement)
+  out = out.replace(
+    /(^|[^а-яё])(стрелочн)(?:ая|ой|ую)\s+(перевод)(?=$|[^а-яё])/gi,
+    (full, p1: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('стрелочный перевод');
+      return `${p1}${preserveInitialCase(orig, 'стрелочный перевод')}`;
+    }
+  );
+
+  // 6. Dropped unstressed prefix "у-": "Становить шпалы/болты..." -> "Установить..."
+  out = out.replace(
+    /(^|[^а-яё])(становить)(\s+(?:шпал|брус|болт|шплинт|проклад|знак|противоугон|наклад))/gi,
+    (_full, p1: string, verb: string, tail: string) => {
+      applied.add('установить');
+      return `${p1}${preserveInitialCase(verb, 'установить')}${tail}`;
+    }
+  );
+
+  // 7. Пикет with unstressed vowel error ("пекет", "пыкет" -> "пикет" so number normalizer turns into ПК)
+  out = out.replace(
+    /(^|[^а-яё])(п[еы]кет)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, word: string, end: string) => {
+      applied.add('ПК');
+      return `${p1}${preserveInitialCase(word, `пикет${end}`)}`;
+    }
+  );
+
+  // 8. Стыковые болты without injecting "ослаблены"
+  out = out.replace(
+    /(^|[^а-яё])(стаков)(ые|ых|ым|ой|ого|ом)(\s+болт[а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string, tail: string) => {
+      applied.add('стыковые болты');
+      return `${p1}${preserveInitialCase(w, `стыков${end}`)}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(ослабленн(?:ая|ое|ые)|ослаблена)(\s+стыков(?:ые|ых)\s+болт)/gi,
+    (_m, p1: string, w: string, tail: string) => {
+      applied.add('ослаблены');
+      return `${p1}${preserveInitialCase(w, 'ослаблены')}${tail}`;
+    }
+  );
+
+  // 9. Stem replacements preserving inflections across common railway & ИССО terms
+  const stemRules: Array<[RegExp, string, string]> = [
+    [/(^|[^а-яё])(астряк|острик|остряг)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'остряк', 'остряк'],
+    [/(^|[^а-яё])(кристовин|хрестовин|креставин)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'крестовин', 'крестовина'],
+    [/(^|[^а-яё])(усовник|кусовик|усовык)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'усовик', 'усовик'],
+    [/(^|[^а-яё])(наклатк|наклаток)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'накладк', 'накладка'],
+    [/(^|[^а-яё])(выблеск|выплес|выплюск)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'выплеск', 'выплеск'],
+    [/(^|[^а-яё])(прасадк|просатк|присадк)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'просадк', 'просадка'],
+    [/(^|[^а-яё])(пирикос|перекоз)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'перекос', 'перекос'],
+    [/(^|[^а-яё])(рехтовк|рыхтовк)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'рихтовк', 'рихтовка'],
+    [/(^|[^а-яё])(сердешник)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'сердечник', 'сердечник'],
+    [/(^|[^а-яё])(кивет|кувет)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'кювет', 'кювет'],
+    [/(^|[^а-яё])(ипер|ипюр|эпир)([а-яё]{1,3})(?=$|[^а-яё])/gi, 'эпюр', 'эпюра'],
+    [/(^|[^а-яё])(подферменик)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'подферменник', 'подферменник'],
+    [/(^|[^а-яё])(аголовок)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'оголовок', 'оголовок'],
+  ];
+
+  for (const [re, canonStem, tag] of stemRules) {
+    out = out.replace(re, (_m, p1: string, matchedStem: string, end: string) => {
+      // Special case: "наклаток" -> "накладок"
+      if (matchedStem.toLowerCase() === 'наклаток' && !end) {
+        applied.add(tag);
+        return `${p1}${preserveInitialCase(matchedStem, 'накладок')}`;
+      }
+      applied.add(tag);
+      return `${p1}${preserveInitialCase(matchedStem, `${canonStem}${end}`)}`;
+    });
+  }
+
+  // 10. Context-guarded "швал*" -> "шпал*" (only when sleeper context is present in utterance)
+  if (
+    /(деревян|железобетон|жб|негодн|куст|эпюр|провис|гнил|подклад|костыл|из\s+\d+|шт)/i.test(
+      out
+    )
+  ) {
+    out = out.replace(
+      /(^|[^а-яё])(швал)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+      (_m, p1: string, stem: string, end: string) => {
+        applied.add('шпалы');
+        return `${p1}${preserveInitialCase(stem, `шпал${end}`)}`;
+      }
+    );
+  }
+
+  return out;
+}
+
+// ============================================================================
+// LAYER 2: RUSSIAN PHONETIC KEY + SAFE FUZZY STEM MATCHING (ZERO LLM)
+// ============================================================================
+
+const RUSSIAN_ENDINGS = [
+  'ого', 'его', 'ому', 'ему', 'ыми', 'ими', 'ами', 'ями', 'ать', 'ять',
+  'ов', 'ев', 'ей', 'ой', 'ий', 'ый', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие',
+  'ам', 'ям', 'ах', 'ях', 'ом', 'ем', 'у', 'ю', 'а', 'я', 'е', 'и', 'ы',
+];
+
+function splitRussianStem(word: string): { stem: string; ending: string } {
+  const lower = word.toLowerCase();
+  if (lower.length < 5) return { stem: lower, ending: '' };
+  for (const end of RUSSIAN_ENDINGS) {
+    if (lower.endsWith(end) && lower.length - end.length >= 4) {
+      return { stem: lower.slice(0, -end.length), ending: end };
+    }
+  }
+  return { stem: lower, ending: '' };
+}
+
+/**
+ * Collapses Russian unstressed vowel reductions (о/а, е/и/я/ы, у/ю),
+ * consonant voicing pairs (б/п, в/ф, г/к, д/т, ж/ш, з/с), and double letters.
+ */
+export function ruPhoneticKey(stem: string): string {
+  return stem
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[ьъ]/g, '')
+    .replace(/[ао]/g, 'а')
+    .replace(/[еияы]/g, 'и')
+    .replace(/[ую]/g, 'у')
+    .replace(/б/g, 'п')
+    .replace(/в/g, 'ф')
+    .replace(/г/g, 'к')
+    .replace(/д/g, 'т')
+    .replace(/ж/g, 'ш')
+    .replace(/з/g, 'с')
+    .replace(/щ/g, 'ш')
+    .replace(/(.)\1+/g, '$1');
+}
+
+const CONFUSABLE_PAIRS = new Set([
+  'оа', 'ао', 'еи', 'ие', 'ея', 'яе', 'иы', 'ыи',
+  'бп', 'пб', 'вф', 'фв', 'гк', 'кг', 'дт', 'тд',
+  'жш', 'шж', 'зс', 'сз', 'пв', 'вп', 'её', 'ёе',
+]);
+
+function weightedEditDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 99;
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const ca = a[i - 1];
+      const cb = b[j - 1];
+      let cost = 1;
+      if (ca === cb) cost = 0;
+      else if (CONFUSABLE_PAIRS.has(ca + cb)) cost = 0.35;
+
+      let best = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        best = Math.min(best, dp[i - 2][j - 2] + 0.8);
+      }
+      dp[i][j] = best;
+    }
+  }
+  return dp[m][n];
+}
+
+// Common Russian words that must NEVER be fuzzy-rewritten into railway jargon
+const SAFE_COMMON_WORDS = new Set([
+  'проверка', 'проверить', 'осмотр', 'осмотреть', 'замечание', 'замечания',
+  'направление', 'направлению', 'расстояние', 'движение', 'движения',
+  'правый', 'левый', 'правого', 'левого', 'прямой', 'прямому', 'боковой', 'боковому',
+  'главный', 'главного', 'главному', 'негодный', 'негодных', 'деревянный', 'деревянных',
+  'железобетонный', 'железобетонных', 'установить', 'закрепить', 'заменить',
+  'убрать', 'скосить', 'вырубить', 'пополнить', 'поправить', 'отрегулировать',
+  'протянуть', 'усилить', 'записать', 'ослабление', 'ослаблены', 'смещение',
+  'критический', 'критическое', 'вертикальный', 'вертикальная', 'горизонтальный',
+  'горизонтальная', 'деформирован', 'деформирована', 'отсутствует', 'отсутствуют',
+  'сломана', 'сломан', 'требуется', 'необходимо', 'переход', 'переходе',
+  'переезд', 'переезде', 'участок', 'участке', 'станция', 'станции', 'перегон',
+  'перегоне', 'следующий', 'следующая', 'следующее', 'погнутая', 'погнута',
+  'вторая', 'первая', 'третья', 'задний', 'передний', 'сторона', 'стороны',
+]);
+
+// Canonical domain words — stems are derived using the EXACT same splitRussianStem()
+// so valid Russian forms never get doubled endings or truncated roots.
+const CANONICAL_DOMAIN_WORDS: Array<{ word: string; tag: string }> = [
+  { word: 'контррельс', tag: 'контррельс' },
+  { word: 'крестовина', tag: 'крестовина' },
+  { word: 'остряк', tag: 'остряк' },
+  { word: 'усовик', tag: 'усовик' },
+  { word: 'сердечник', tag: 'сердечник' },
+  { word: 'изостык', tag: 'изостык' },
+  { word: 'выплеск', tag: 'выплеск' },
+  { word: 'просадка', tag: 'просадка' },
+  { word: 'перекос', tag: 'перекос' },
+  { word: 'рихтовка', tag: 'рихтовка' },
+  { word: 'уширение', tag: 'уширение' },
+  { word: 'выкрашивание', tag: 'выкрашивание' },
+  { word: 'неприлегание', tag: 'неприлегание' },
+  { word: 'острожка', tag: 'острожка' },
+  { word: 'противоугон', tag: 'противоугон' },
+  { word: 'подрельсовых', tag: 'подрельсовый' },
+  { word: 'флюгарка', tag: 'флюгарка' },
+  { word: 'буксовина', tag: 'буксовина' },
+  { word: 'горловина', tag: 'горловина' },
+  { word: 'междупутье', tag: 'междупутье' },
+  { word: 'порубочные', tag: 'порубочные' },
+  { word: 'закрестовинная', tag: 'закрестовинная' },
+  // ИССО & roadbed
+  { word: 'путепровод', tag: 'путепровод' },
+  { word: 'водопропускная', tag: 'водопропускная' },
+  { word: 'контруголок', tag: 'контруголок' },
+  { word: 'подферменник', tag: 'подферменник' },
+  { word: 'деформационный', tag: 'деформационный' },
+  { word: 'гидроизоляция', tag: 'гидроизоляция' },
+  { word: 'оголовок', tag: 'оголовок' },
+  { word: 'заиливание', tag: 'заиливание' },
+  { word: 'выщелачивание', tag: 'выщелачивание' },
+  { word: 'земполотно', tag: 'земполотно' },
+  { word: 'контрбанкет', tag: 'контрбанкет' },
+  { word: 'водоотводная', tag: 'водоотводная' },
+];
+
+const CANONICAL_DOMAIN_STEMS: Array<{ stem: string; tag: string }> = CANONICAL_DOMAIN_WORDS.map(
+  ({ word, tag }) => ({
+    stem: splitRussianStem(word).stem,
+    tag,
+  })
+);
+
+const PHONETIC_INDEX = new Map<string, Array<{ stem: string; tag: string }>>();
+const CANONICAL_STEM_SET = new Set<string>();
+
+for (const entry of CANONICAL_DOMAIN_STEMS) {
+  CANONICAL_STEM_SET.add(entry.stem);
+  const key = ruPhoneticKey(entry.stem);
+  const list = PHONETIC_INDEX.get(key) ?? [];
+  list.push(entry);
+  PHONETIC_INDEX.set(key, list);
+}
+
+function applyPhoneticFuzzyRepair(input: string, applied: Set<string>): string {
+  return input.replace(/[а-яё]{5,}/gi, (word) => {
+    const lower = word.toLowerCase();
+    if (SAFE_COMMON_WORDS.has(lower)) return word;
+
+    const { stem, ending } = splitRussianStem(lower);
+    if (stem.length < 5 || CANONICAL_STEM_SET.has(stem)) return word;
+
+    const key = ruPhoneticKey(stem);
+    const exactBucket = PHONETIC_INDEX.get(key);
+    if (exactBucket && exactBucket.length === 1) {
+      const cand = exactBucket[0];
+      if (weightedEditDistance(stem, cand.stem) <= 1.45) {
+        applied.add(cand.tag);
+        return preserveInitialCase(word, `${cand.stem}${ending}`);
+      }
+    }
+
+    // For long technical words (>= 7 chars), check close edit distance with same initial phonetic char
+    if (stem.length >= 7) {
+      let best: { stem: string; tag: string; dist: number } | null = null;
+      let tie = false;
+
+      for (const cand of CANONICAL_DOMAIN_STEMS) {
+        if (Math.abs(cand.stem.length - stem.length) > 1) continue;
+        if (ruPhoneticKey(cand.stem[0]) !== key[0]) continue;
+        const d = weightedEditDistance(stem, cand.stem);
+        if (d <= 1.2) {
+          if (!best || d < best.dist) {
+            best = { ...cand, dist: d };
+            tie = false;
+          } else if (Math.abs(d - best.dist) < 0.05) {
+            tie = true;
+          }
+        }
+      }
+
+      if (best && !tie) {
+        applied.add(best.tag);
+        return preserveInitialCase(word, `${best.stem}${ending}`);
+      }
+    }
+
+    return word;
+  });
+}
+
+// ============================================================================
+// LAYER 3: SPOKEN RUSSIAN NUMBERS (0..9999) & RAILWAY UNIT NORMALIZATION
+// ============================================================================
+
+const THOUSAND_MULTIPLIERS: Record<string, number> = {
+  одна: 1, две: 2, два: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9,
+};
+const THOUSAND_WORDS = new Set(['тысяча', 'тысячи', 'тысяч', 'тысячный', 'тысячного']);
+
+const HUNDREDS: Record<string, number> = {
+  сто: 100, сотый: 100, сотого: 100, сотом: 100,
+  двести: 200, двухсотый: 200,
+  триста: 300, трёхсотый: 300, трехсотый: 300,
+  четыреста: 400, четырёхсотый: 400, четырехсотый: 400,
+  пятьсот: 500, пятисотый: 500,
+  шестьсот: 600, шестисотый: 600,
+  семьсот: 700, семисотый: 700,
+  восемьсот: 800, восьмисотый: 800,
+  девятьсот: 900, девятисотый: 900,
+};
+
+const TENS: Record<string, number> = {
+  двадцать: 20, двадцати: 20, двадцатый: 20, двадцатого: 20, двадцатом: 20,
+  тридцать: 30, тридцати: 30, тридцатый: 30, тридцатого: 30, тридцатом: 30,
+  сорок: 40, сорока: 40, сороковой: 40, сорокового: 40, сороковом: 40,
+  пятьдесят: 50, пятидесяти: 50, пятидесятый: 50,
+  шестьдесят: 60, шестидесяти: 60, шестидесятый: 60,
+  семьдесят: 70, семидесяти: 70, семидесятый: 70,
+  восемьдесят: 80, восьмидесяти: 80, восьмидесятый: 80,
+  девяносто: 90, девяноста: 90, девяностый: 90,
+};
+
+const TEENS_AND_UNITS: Record<string, number> = {
+  ноль: 0, нуля: 0, нулевой: 0, нулевого: 0,
+  один: 1, одна: 1, одно: 1, одного: 1, первый: 1, первого: 1, первом: 1, первая: 1, первую: 1,
+  два: 2, две: 2, двух: 2, второй: 2, второго: 2, втором: 2, вторая: 2,
+  три: 3, трёх: 3, трех: 3, третий: 3, третьего: 3, третьем: 3, третья: 3,
+  четыре: 4, четырёх: 4, четырех: 4, четвёртый: 4, четвертый: 4, четвёртого: 4, четвертого: 4, четвёртом: 4, четвертом: 4, четвёртая: 4, четвертая: 4,
+  пять: 5, пяти: 5, пятый: 5, пятого: 5, пятом: 5, пятая: 5,
+  шесть: 6, шести: 6, шестой: 6, шестого: 6, шестом: 6, шестая: 6,
+  семь: 7, семи: 7, седьмой: 7, седьмого: 7, седьмом: 7, седьмая: 7,
+  восемь: 8, восьми: 8, восьмой: 8, восьмого: 8, восьмом: 8, восьмая: 8,
+  девять: 9, девяти: 9, девятый: 9, девятого: 9, девятом: 9, девятая: 9,
+  десять: 10, десяти: 10, десятый: 10, десятого: 10, десятом: 10, десятая: 10,
+  одиннадцать: 11, одиннадцати: 11, одиннадцатый: 11,
+  двенадцать: 12, двенадцати: 12, двенадцатый: 12,
+  тринадцать: 13, тринадцати: 13, тринадцатый: 13,
+  четырнадцать: 14, четырнадцати: 14, четырнадцатый: 14,
+  пятнадцать: 15, пятнадцати: 15, пятнадцатый: 15,
+  шестнадцать: 16, шестнадцати: 16, шестнадцатый: 16,
+  семнадцать: 17, семнадцати: 17, семнадцатый: 17,
+  восемнадцать: 18, восемнадцати: 18, восемнадцатый: 18,
+  девятнадцать: 19, девятнадцати: 19, девятнадцатый: 19,
+};
+
+export function parseSpokenRussianNumber(phrase: string): number | null {
+  const words = phrase.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+
+  let total = 0;
+  let used = false;
+  let idx = 0;
+
+  if (THOUSAND_WORDS.has(words[idx])) {
+    total += 1000;
+    used = true;
+    idx += 1;
+  } else if (
+    idx + 1 < words.length &&
+    words[idx] in THOUSAND_MULTIPLIERS &&
+    THOUSAND_WORDS.has(words[idx + 1])
+  ) {
+    total += THOUSAND_MULTIPLIERS[words[idx]] * 1000;
+    used = true;
+    idx += 2;
+  }
+
+  let stage = 0;
+  for (; idx < words.length; idx++) {
+    const w = words[idx];
+    if (w in HUNDREDS && stage < 1) {
+      total += HUNDREDS[w];
+      stage = 1;
+      used = true;
+    } else if (w in TENS && stage < 2) {
+      total += TENS[w];
+      stage = 2;
+      used = true;
+    } else if (w in TEENS_AND_UNITS && stage < 3) {
+      const val = TEENS_AND_UNITS[w];
+      if (stage === 2 && val >= 10) return null;
+      total += val;
+      stage = 3;
+      used = true;
+    } else {
+      return null;
+    }
+  }
+
+  return used ? total : null;
+}
+
+const ALL_NUM_WORDS = Array.from(
+  new Set([
+    ...Array.from(THOUSAND_WORDS),
+    ...Object.keys(THOUSAND_MULTIPLIERS),
+    ...Object.keys(HUNDREDS),
+    ...Object.keys(TENS),
+    ...Object.keys(TEENS_AND_UNITS),
+  ])
+).sort((a, b) => b.length - a.length);
+
+const NUM_WORD_GROUP = `(?:${ALL_NUM_WORDS.join('|')})`;
+const SPOKEN_NUM_SEQ = `${NUM_WORD_GROUP}(?:\\s+${NUM_WORD_GROUP}){0,4}`;
+
+const CLUSTER_RE = new RegExp(
+  `(^|[^а-яёa-z0-9])(куст[а-яё]*\\s+из|провис[а-яё]*(?:\\s+на)?)\\s+(${SPOKEN_NUM_SEQ})(?=$|[^а-яёa-z0-9])`,
+  'gi'
+);
+
+const BEFORE_UNIT_RE = new RegExp(
+  `(^|[^а-яёa-z0-9])(${SPOKEN_NUM_SEQ})\\s+(километр[а-яё]*|км|пикет[а-яё]*|пк|миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|погонн[а-яё]*\\s+метр[а-яё]*|шпал[а-яё]*|болт[а-яё]*|звен[а-яё]*|штук[аи]?|шт)(?=$|[^а-яёa-z0-9])`,
+  'gi'
+);
+
+const AFTER_KEYWORD_RE = new RegExp(
+  `(^|[^а-яёa-z0-9])(километр[а-яё]*|км|пикет[а-яё]*|пк|номер|№|стрелк[а-яё]*|сп|звен[а-яё]*|зв|путь|плюс|минус|шаблон|просадка|уширение|сужение|перекос|износ|зазор|уровень|рихтовка|накат|ступень[а-яё]*|до)\\s+(${SPOKEN_NUM_SEQ})(?=$|[^а-яёa-z0-9])`,
+  'gi'
+);
+
+const FROG_MAP: Array<[RegExp, string]> = [
+  [/(^|[^а-яёa-z0-9])(один\s+к\s+тринадцати|одна\s+тринадцатая|1\s+к\s+13)(?=$|[^а-яёa-z0-9])/gi, '1/13'],
+  [/(^|[^а-яёa-z0-9])(один\s+к\s+одиннадцати|одна\s+одиннадцатая|1\s+к\s+11)(?=$|[^а-яёa-z0-9])/gi, '1/11'],
+  [/(^|[^а-яёa-z0-9])(один\s+к\s+девяти|одна\s+девятая|1\s+к\s+9)(?=$|[^а-яёa-z0-9])/gi, '1/9'],
+  [/(^|[^а-яёa-z0-9])(один\s+к\s+шести|одна\s+шестая|1\s+к\s+6)(?=$|[^а-яёa-z0-9])/gi, '1/6'],
+  [/(^|[^а-яёa-z0-9])(один\s+к\s+восемнадцати|одна\s+восемнадцатая|1\s+к\s+18)(?=$|[^а-яёa-z0-9])/gi, '1/18'],
+];
+
+function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): string {
+  let out = input;
+
+  for (const [re, val] of FROG_MAP) {
+    out = out.replace(re, (_m, p1: string) => {
+      applied.add(val);
+      return `${p1}${val}`;
+    });
+  }
+
+  // Signals: Н-3, М8, Ч
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(сигнал[а-яё]*)\s+(эн|н)\s*[-]?\s*(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, sig: string, _let: string, num: string) => {
+      applied.add(`Н-${num}`);
+      return `${p1}${sig} Н-${num}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(сигнал[а-яё]*)\s+(эм|м)\s*[-]?\s*(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, sig: string, _let: string, num: string) => {
+      applied.add(`М${num}`);
+      return `${p1}${sig} М${num}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(сигнал[а-яё]*)\s+(чэ|че|ч)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, sig: string) => {
+      applied.add('сигнал Ч');
+      return `${p1}${sig} Ч`;
+    }
+  );
+
+  // Spoken cluster & sag counts
+  out = out.replace(CLUSTER_RE, (match, prefix: string, kw: string, numPhrase: string) => {
+    const parsed = parseSpokenRussianNumber(numPhrase);
+    if (parsed === null) return match;
+    const cleanKw = /^куст/i.test(kw) ? preserveInitialCase(kw, 'куст из') : kw;
+    applied.add(`${cleanKw} ${parsed}`);
+    return `${prefix}${cleanKw} ${parsed}`;
+  });
+
+  // Normalize Whisper's mangled "кусты из 5-й" / "куста из 5" -> "куст из 5"
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(куст(?:ы|а|ов|е)?)\s+из\s+(\d+)(?:-[а-яё]{1,3})?(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, w: string, num: string) => {
+      applied.add(`куст из ${num}`);
+      return `${p1}${preserveInitialCase(w, 'куст')} из ${num}`;
+    }
+  );
+  // Strip bogus ordinal suffix after "из": "из 5-й негодных" -> "из 5 негодных"
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])из\s+(\d+)-(?:й|и|ти|х|ой)(?=\s+[а-яё])/gi,
+    (_m, p1: string, num: string) => `${p1}из ${num}`
+  );
+
+  out = out.replace(BEFORE_UNIT_RE, (match, prefix: string, numPhrase: string, unit: string) => {
+    const parsed = parseSpokenRussianNumber(numPhrase);
+    if (parsed === null) return match;
+    const u = unit.toLowerCase();
+    if (u.startsWith('километр') || u === 'км') {
+      applied.add(`${parsed} км`);
+      return `${prefix}${parsed} км`;
+    }
+    if (u.startsWith('пикет') || u === 'пк') {
+      applied.add(`ПК${parsed}`);
+      return `${prefix}ПК${parsed}`;
+    }
+    if (u.startsWith('миллиметр') || u === 'мм') {
+      applied.add(`${parsed} мм`);
+      return `${prefix}${parsed} мм`;
+    }
+    if (u.startsWith('сантиметр') || u === 'см') {
+      applied.add(`${parsed} см`);
+      return `${prefix}${parsed} см`;
+    }
+    if (u.startsWith('погонн')) {
+      applied.add(`${parsed} п.м.`);
+      return `${prefix}${parsed} п.м.`;
+    }
+    if (u.startsWith('штук') || u === 'шт') {
+      applied.add(`${parsed} шт`);
+      return `${prefix}${parsed} шт`;
+    }
+    applied.add(`${parsed} ${unit}`);
+    return `${prefix}${parsed} ${unit}`;
+  });
+
+  out = out.replace(AFTER_KEYWORD_RE, (match, prefix: string, kw: string, numPhrase: string) => {
+    const parsed = parseSpokenRussianNumber(numPhrase);
+    if (parsed === null) return match;
+    const k = kw.toLowerCase();
+    if (k.startsWith('километр') || k === 'км') {
+      applied.add(`${parsed} км`);
+      return `${prefix}${parsed} км`;
+    }
+    if (k.startsWith('пикет') || k === 'пк') {
+      applied.add(`ПК${parsed}`);
+      return `${prefix}ПК${parsed}`;
+    }
+    if (k.startsWith('звен') || k === 'зв') {
+      applied.add(`зв${parsed}`);
+      return `${prefix}зв${parsed}`;
+    }
+    if (k === 'номер' || k === '№') {
+      applied.add(`№${parsed}`);
+      return `${prefix}№${parsed}`;
+    }
+    if (k === 'плюс') {
+      applied.add(`+${parsed}`);
+      return `${prefix}+${parsed}`;
+    }
+    if (k === 'минус') {
+      applied.add(`-${parsed}`);
+      return `${prefix}-${parsed}`;
+    }
+    applied.add(`${kw} ${parsed}`);
+    return `${prefix}${kw} ${parsed}`;
+  });
+
+  // Numeric coordinates, ranges, links, gauges, units
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(\d+)\s*(?:километр[а-яё]*|км\.?)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`${num} км`);
+      return `${p1}${num} км`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])километр[а-яё]*\s+(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`${num} км`);
+      return `${p1}${num} км`;
+    }
+  );
+
+  // Picket ranges & single pickets (also catches "пекет" / "ПК")
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(?:п[иеы]кет[а-яё]*|пк)\s*(\d+)\s*[-–—]\s*(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, a: string, b: string) => {
+      applied.add(`ПК${a}-${b}`);
+      return `${p1}ПК${a}-${b}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(?:п[иеы]кет[а-яё]*|пк)\s*(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`ПК${num}`);
+      return `${p1}ПК${num}`;
+    }
+  );
+
+  // Clean separator between км and ПК: "220 км: ПК8" -> "220 км ПК8"
+  out = out.replace(/(\d+\s*км)\s*[:,]\s*(ПК\d+(?:-\d+)?)/gi, '$1 $2');
+
+  // Link shorthand
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(?:звен[оа]|зв\.?)\s*(\d+)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`зв${num}`);
+      return `${p1}зв${num}`;
+    }
+  );
+
+  // Millimeters & linear meters
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])([+-]?\d+(?:[.,]\d+)?)\s*миллиметр[а-яё]*(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`${num} мм`);
+      return `${p1}${num} мм`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(\d+(?:[.,]\d+)?)\s*погонн[а-яё]*\s+метр[а-яё]*(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, num: string) => {
+      applied.add(`${num} п.м.`);
+      return `${p1}${num} п.м.`;
+    }
+  );
+
+  // Track gauge values without explicit "мм": "шаблон 1542" -> "шаблон 1542 мм"
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(шаблон|уширение|сужение|колея)\s+(15\d{2})(?!\s*мм)(?=$|[^а-яёa-z0-9])/gi,
+    (_, p1: string, kw: string, gauge: string) => {
+      applied.add(`${gauge} мм`);
+      return `${p1}${kw} ${gauge} мм`;
+    }
+  );
+
+  out = out.replace(/(^|[^а-яёa-z0-9])плюс\s+(\d+)/gi, (_, p1: string, num: string) => {
+    applied.add(`+${num}`);
+    return `${p1}+${num}`;
+  });
+  out = out.replace(/(^|[^а-яёa-z0-9])минус\s+(\d+)/gi, (_, p1: string, num: string) => {
+    applied.add(`-${num}`);
+    return `${p1}-${num}`;
+  });
+  out = out.replace(/(^|[^а-яёa-z0-9])номер\s+(\d+)/gi, (_, p1: string, num: string) => {
+    applied.add(`№${num}`);
+    return `${p1}№${num}`;
+  });
+
+  return out;
+}
+
+// ============================================================================
+// PUBLIC API
+// ============================================================================
+
+export function applyRailwayCorrection(
+  rawText: string,
+  rules: DictionaryRule[]
+): CorrectionResult {
+  if (!rawText || !rawText.trim()) {
+    return { text: rawText, changesCount: 0, appliedTerms: [] };
+  }
+
+  let text = rawText;
+  const applied = new Set<string>();
+
+  // 1. Morphological stem rules (inflection-preserving)
+  text = applyMorphologicalStemRules(text, applied);
+
+  // 2. Exact & custom dictionary rules (precompiled)
+  const compiled = getCompiledRules(rules);
+  for (const entry of compiled) {
+    entry.regex.lastIndex = 0;
+    text = text.replace(entry.regex, (fullMatch, prefix: string, matched: string) => {
+      if (matched === entry.replacement) return fullMatch;
+      const finalRep = entry.isAllCapsOrAcronym
+        ? entry.replacement
+        : preserveInitialCase(matched, entry.replacement);
+      applied.add(entry.replacement);
+      return `${prefix}${finalRep}`;
+    });
+  }
+
+  // 3. Phonetic fuzzy stem repair (catches unforeseen Whisper typos)
+  text = applyPhoneticFuzzyRepair(text, applied);
+
+  // 4. Railway numbers, gauges, clusters, and units normalization
+  text = normalizeRailwayNumbersAndUnits(text, applied);
+
+  text = text
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +([,.;:!?])/g, '$1')
+    .trim();
+
+  if (text.length > 0 && /^[а-яё]/.test(text[0])) {
+    text = text[0].toUpperCase() + text.slice(1);
+  }
+
+  return {
+    text,
+    changesCount: applied.size,
+    appliedTerms: Array.from(applied),
+  };
+}
+
+export function applyRailwayCorrectionMultiline(
+  content: string,
+  rules: DictionaryRule[]
+): CorrectionResult {
+  const lines = content.split('\n');
+  const allApplied = new Set<string>();
+  const correctedLines = lines.map((line) => {
+    if (!line.trim()) return line;
+    const res = applyRailwayCorrection(line, rules);
+    res.appliedTerms.forEach((t) => allApplied.add(t));
+    return res.text;
+  });
+  return {
+    text: correctedLines.join('\n'),
+    changesCount: allApplied.size,
+    appliedTerms: Array.from(allApplied),
+  };
+}
+
+/**
+ * Builds a compact (< 75 BPE tokens) Whisper <|startofprev|> prompt combining core
+ * railway + ИССО terms with up to 10 custom user dictionary terms.
+ */
+export function buildWhisperPrompt(rules: DictionaryRule[]): string {
+  const customTerms = rules
+    .filter((r) => r.enabled && r.isCustom && r.replacement.trim())
+    .map((r) => r.replacement.trim());
+
+  if (customTerms.length === 0) {
+    return BASE_WHISPER_RAILWAY_PROMPT;
+  }
+
+  const uniqueCustom = Array.from(new Set(customTerms)).slice(0, 10);
+  return `${BASE_WHISPER_RAILWAY_PROMPT} ${uniqueCustom.join(', ')}.`;
+}

@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_RAILWAY_RULES } from '../data/railwayDictionary';
+import {
+  appendSegmentsToGroups,
+  cleanWhisperHallucinations,
+  computeNoteSummary,
+  detectRemarkSeverity,
+  parseDictationToSegments,
+} from './inspectionParser';
+
+describe('inspectionParser', () => {
+  it('filters Whisper noise hallucinations on wind/silence', () => {
+    expect(cleanWhisperHallucinations('Субтитры сделал DimaTorzok')).toBe('');
+    expect(cleanWhisperHallucinations('Продолжение следует...')).toBe('');
+    expect(cleanWhisperHallucinations('Спасибо за просмотр!')).toBe('');
+    expect(cleanWhisperHallucinations('да да да да да')).toBe('');
+    expect(cleanWhisperHallucinations('Просадка 12 мм. Продолжение следует...')).toBe(
+      'Просадка 12 мм.'
+    );
+  });
+
+  it('parses multi-remark dictation with object auto-detection and explicit object commands', () => {
+    const raw =
+      'Стрелка 5. По пэ ша уширение шесть миллиметров. Новое замечание. По пэ шэ вэ износ остряка семь миллиметров, ограничение скорости 40. Новый объект сто сорок второй километр пикет три. Просадка восемнадцать миллиметров, закрытие. Новая строка. Выблеск в стыке эр 65.';
+
+    const segments = parseDictationToSegments(raw, DEFAULT_RAILWAY_RULES, true);
+    const { groups } = appendSegmentsToGroups([], segments, 1700000000000);
+
+    expect(groups).toHaveLength(2);
+    expect(groups[0].objectName).toBe('Стрелочный перевод №5');
+    expect(groups[0].remarks).toHaveLength(2);
+    expect(groups[0].remarks[0].text).toBe('По ПШ уширение 6 мм');
+    expect(groups[0].remarks[1].text).toContain('ПШВ');
+    expect(groups[0].remarks[1].text).toContain('40 км/ч');
+
+    expect(groups[1].objectName).toBe('142 км ПК3');
+    expect(groups[1].remarks).toHaveLength(2);
+    expect(groups[1].remarks[0].text).toContain('18 мм');
+    expect(groups[1].remarks[0].text.toLowerCase()).toContain('закрытие');
+    expect(groups[1].remarks[1].text).toBe('Выплеск в стыке Р65.');
+
+    const summary = computeNoteSummary(groups);
+    expect(summary).toEqual({
+      totalRemarks: 4,
+      restrictionsCount: 1,
+      closuresCount: 1,
+    });
+  });
+
+  it('keeps chronological order when returning to an earlier turnout later', () => {
+    const seg1 = parseDictationToSegments('Стрелка 5. Просадка 10 мм', DEFAULT_RAILWAY_RULES);
+    const seg2 = parseDictationToSegments('Стрелка 7. Выплеск', DEFAULT_RAILWAY_RULES);
+    const seg3 = parseDictationToSegments('Стрелка 5. Оборван болт', DEFAULT_RAILWAY_RULES);
+
+    let groups = appendSegmentsToGroups([], seg1, 1000).groups;
+    groups = appendSegmentsToGroups(groups, seg2, 2000).groups;
+    groups = appendSegmentsToGroups(groups, seg3, 3000).groups;
+
+    expect(groups.map((g) => g.objectName)).toEqual([
+      'Стрелочный перевод №5',
+      'Стрелочный перевод №7',
+      'Стрелочный перевод №5',
+    ]);
+    expect(computeNoteSummary(groups).totalRemarks).toBe(3);
+  });
+
+  it('prioritizes closure over speed restriction when both words appear', () => {
+    expect(detectRemarkSeverity('Ограничение скорости 40 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Просадка 20 мм, закрытие пути')).toBe('closure');
+    expect(detectRemarkSeverity('Ограничение скорости 25, нет, закрытие')).toBe('closure');
+    expect(detectRemarkSeverity('Ослаблен клеммный болт')).toBe('normal');
+  });
+
+  it('keeps km/PK one-liners grouped inside a Перегон section without fragmenting into separate cards', () => {
+    const raw =
+      'Перегон. 2042 км пк 8 пополнить плечо. Новая строка. 2043 км пк 9-10 дэ ка эр. Новая строка. 2045 км поправить знак опасного места. Станция. СП 5 в хвосте крестовины по прямому вертикальная ступень 7 миллиметров. Закрытие!';
+
+    const segments = parseDictationToSegments(raw, DEFAULT_RAILWAY_RULES, true);
+    const { groups } = appendSegmentsToGroups([], segments, 1700000000000);
+
+    expect(groups[0].objectName).toBe('Перегон');
+    expect(groups[0].remarks).toHaveLength(3);
+    expect(groups[0].remarks[0].text).toBe('2042 км ПК8 пополнить плечо');
+    expect(groups[0].remarks[1].text).toBe('2043 км ПК9-10 ДКР');
+    expect(groups[0].remarks[2].text).toBe('2045 км поправить знак опасного места');
+
+    expect(groups[1].objectName).toBe('Станция');
+    expect(groups[1].remarks).toHaveLength(1);
+    expect(groups[1].remarks[0].text).toContain('7 мм');
+    expect(groups[1].remarks[0].text).toContain('Закрытие');
+    expect(computeNoteSummary(groups)).toEqual({
+      totalRemarks: 4,
+      restrictionsCount: 0,
+      closuresCount: 1,
+    });
+  });
+
+  it('splits real spoken "следующая / на следующей" commands and prepositional objects ("На стрелочном переводе №16", "По пути №3")', () => {
+    const raw =
+      'На интервале стрелочных приводов 10-16 куст из пяти шпал, следующая смещение подрелись прокладок кб Следующая ослабленная стаковые болты На стрелочном переводе №16 закрепить шплинты второй рабочий тяги. На следующей наплыв металла в стыку равного рельса. Следующая закрытия на боковую путь. По пути №3 установить шпалы по ипере';
+
+    const segments = parseDictationToSegments(raw, DEFAULT_RAILWAY_RULES, true);
+    const { groups } = appendSegmentsToGroups([], segments, 1700000000000);
+
+    expect(groups.map((g) => g.objectName)).toEqual([
+      'Интервал СП№10-16',
+      'Стрелочный перевод №16',
+      'Путь №3',
+    ]);
+    const summary = computeNoteSummary(groups);
+    expect(summary.totalRemarks).toBe(7);
+    expect(summary.closuresCount).toBe(1);
+    expect(groups[0].remarks[1].text).toContain('подрельсовых прокладок КБ');
+    expect(groups[0].remarks[2].text).toContain('стыковые болты');
+    expect(groups[1].remarks[0].text).toContain('рабочей тяги');
+    expect(groups[1].remarks[1].text).toContain('в стыке рамного рельса');
+    expect(groups[2].remarks[0].text).toContain('по эпюре');
+  });
+
+  it('fixes real 00:01 Whisper Small dictation (Пекет, Следущее, След, 220 км: Пекет 8, Стрелочная перевод №94) and ИССО objects', () => {
+    const raw =
+      'Выкрашивание сердечника. Следущее по главному пути на 2020 км Пекет 2, кусты из 5-й негодных деревянных шпал, 3 шт. Следующий интервал 10-16, куста из 5 железобетонных швал. След';
+    const segs = parseDictationToSegments(raw, DEFAULT_RAILWAY_RULES, true);
+    const { groups } = appendSegmentsToGroups([], segs, 1000);
+
+    expect(groups).toHaveLength(3);
+    expect(groups[0].remarks[0].text).toBe('Выкрашивание сердечника');
+    expect(groups[1].objectName).toBe('Главный путь, 2020 км ПК2');
+    expect(groups[1].remarks[0].text).toBe('Куст из 5 негодных деревянных шпал, 3 шт');
+    expect(groups[2].objectName).toBe('Интервал СП№10-16');
+    expect(groups[2].remarks[0].text).toBe('Куст из 5 железобетонных шпал');
+
+    const raw2 =
+      '220 км: Пекет 8. Ослабление стыковых болтов. Стрелочная перевод №94. Становить шпалы по эпюре с такого равного реальса. Мост 2042 км Пекет 3. Подмыв опоры и трещина кладки устоя.';
+    const segs2 = parseDictationToSegments(raw2, DEFAULT_RAILWAY_RULES, true);
+    const { groups: g2 } = appendSegmentsToGroups([], segs2, 2000);
+
+    expect(g2.map((g) => g.objectName)).toEqual([
+      '220 км ПК8',
+      'Стрелочный перевод №94',
+      'Мост 2042 км ПК3',
+    ]);
+    expect(g2[1].remarks[0].text).toBe('Установить шпалы по эпюре стыкового рамного рельса');
+    expect(g2[2].remarks[0].text).toBe('Подмыв опоры и трещина кладки устоя.');
+  });
+
+  it('guards against false splits on real phrases and false closures on lids/hatches', () => {
+    const segs = parseDictationToSegments(
+      'На следующей шпале гниль, проверить место выплеска, закрыть люк лотка',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(segs).toHaveLength(1);
+    expect(detectRemarkSeverity('Закрыть люк лотка')).toBe('normal');
+    expect(detectRemarkSeverity('ОДР в 2040 км ПК2')).toBe('restriction');
+    expect(detectRemarkSeverity('Излом рельса в стыке')).toBe('restriction');
+  });
+});
