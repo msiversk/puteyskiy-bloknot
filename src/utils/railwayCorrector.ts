@@ -135,6 +135,15 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     }
   );
 
+  // 4b. Лапка/лапки удержки (Apple/Google Speech hears "лапки у дедушки" / "лапку у дедушки"!)
+  out = out.replace(
+    /(^|[^а-яё])(лапк[аиуе])\s+(?:у\s+дедушки|у\s+держки|поддержки)(?=$|[^а-яё])/gi,
+    (_m, p1: string, lapka: string) => {
+      applied.add('лапки удержки');
+      return `${p1}${lapka} удержки`;
+    }
+  );
+
   // 5. Стрелочная перевод -> Стрелочный перевод (gender agreement)
   out = out.replace(
     /(^|[^а-яё])(стрелочн)(?:ая|ой|ую)\s+(перевод)(?=$|[^а-яё])/gi,
