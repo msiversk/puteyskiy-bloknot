@@ -16,8 +16,12 @@ export const AUTO_STOP_SILENCE_MS = 120000;
 
 export interface LiveSpeechCallbacks {
   onLiveText: (confirmed: string, interim: string) => void;
-  onError: (code: 'not-supported' | 'network' | 'not-allowed' | 'unknown', message: string) => void;
-  onStoppedUnexpectedly?: () => void;
+  onError: (
+    code: 'not-supported' | 'network' | 'not-allowed' | 'unknown',
+    message: string,
+    remainingText?: string
+  ) => void;
+  onStoppedUnexpectedly?: (remainingText?: string) => void;
   /** Fired automatically after a walking pause (~8.5s silence) when there is buffered speech. */
   onAutoCommit?: (text: string) => void;
   /** Fired automatically after 2 minutes of silence; session is already stopped. */
@@ -132,6 +136,9 @@ export function startLiveSpeech(
   let autoCommitTimer: number | null = null;
   let autoStopTimer: number | null = null;
   let fatalError = false;
+  let pausedForHidden = false;
+  let rapidEmptyEndCount = 0;
+  let lastEmptyEndAt = 0;
 
   // Accumulated finalized chunks across auto-restarts / word edits
   let committedBeforeRestart = '';
@@ -175,6 +182,12 @@ export function startLiveSpeech(
     }
   };
 
+  const detachVisibilityListener = () => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+  };
+
   const clearPendingTimers = () => {
     if (restartTimer) {
       window.clearTimeout(restartTimer);
@@ -188,35 +201,54 @@ export function startLiveSpeech(
     clearAutoStopTimer();
   };
 
-  const teardownCurrentRecognizer = (mode: 'stop' | 'abort') => {
-    if (!recognition) return;
+  const teardownCurrentRecognizer = (mode: 'stop' | 'abort', onClosed?: () => void) => {
+    if (!recognition) {
+      onClosed?.();
+      return;
+    }
     const old = recognition;
     recognition = null;
     old.onresult = null;
     old.onerror = null;
-    old.onend = null;
+
+    if (onClosed) {
+      let called = false;
+      const done = () => {
+        if (called) return;
+        called = true;
+        old.onend = null;
+        onClosed();
+      };
+      old.onend = done;
+      window.setTimeout(done, 280);
+    } else {
+      old.onend = null;
+    }
+
     try {
       if (mode === 'abort') old.abort();
       else old.stop();
     } catch {
-      // ignore
+      onClosed?.();
     }
   };
 
   const scheduleRespawn = (delayMs: number) => {
+    if (pausedForHidden) return;
     if (restartTimer) {
       window.clearTimeout(restartTimer);
       restartTimer = null;
     }
     restartTimer = window.setTimeout(() => {
       restartTimer = null;
-      if (active && !fatalError) {
+      if (active && !fatalError && !pausedForHidden) {
         try {
           spawn();
         } catch {
           active = false;
           clearPendingTimers();
-          callbacks.onStoppedUnexpectedly?.();
+          detachVisibilityListener();
+          callbacks.onStoppedUnexpectedly?.(getFullLiveTextRaw());
         }
       }
     }, delayMs);
@@ -237,7 +269,7 @@ export function startLiveSpeech(
     emit();
 
     // Restart recognizer cleanly only if current recognition already holds results,
-    // so old ev.results won't reappear in the new remark
+    // waiting for old.onend (with 280ms fallback) so mobile mic teardown never collides.
     if (hadActiveResults) {
       if (restartTimer) {
         window.clearTimeout(restartTimer);
@@ -247,11 +279,39 @@ export function startLiveSpeech(
         window.clearTimeout(deleteRestartTimer);
         deleteRestartTimer = null;
       }
-      teardownCurrentRecognizer('abort');
-      scheduleRespawn(90);
+      teardownCurrentRecognizer('abort', () => {
+        if (active && !fatalError && !pausedForHidden) {
+          scheduleRespawn(40);
+        }
+      });
     }
     return fullText;
   };
+
+  function handleVisibilityChange(): void {
+    if (!active || fatalError || typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      pausedForHidden = true;
+      if (restartTimer) {
+        window.clearTimeout(restartTimer);
+        restartTimer = null;
+      }
+      const buffered = stripPauseMarkers(getFullLiveTextRaw());
+      if (buffered) {
+        const committed = cutBufferInternal();
+        if (stripPauseMarkers(committed)) {
+          callbacks.onAutoCommit?.(committed);
+        }
+      }
+      teardownCurrentRecognizer('abort');
+    } else if (document.visibilityState === 'visible' && pausedForHidden) {
+      pausedForHidden = false;
+      rapidEmptyEndCount = 0;
+      if (active && !fatalError && !recognition) {
+        scheduleRespawn(160);
+      }
+    }
+  }
 
   const scheduleAutoCommit = () => {
     clearAutoCommitTimer();
@@ -279,6 +339,7 @@ export function startLiveSpeech(
       if (!active || fatalError) return;
       active = false;
       clearPendingTimers();
+      detachVisibilityListener();
       const remaining = getFullLiveTextRaw();
       teardownCurrentRecognizer('stop');
       callbacks.onAutoStop?.(remaining);
@@ -286,7 +347,7 @@ export function startLiveSpeech(
   };
 
   const spawn = () => {
-    if (!active || fatalError) return;
+    if (!active || fatalError || pausedForHidden) return;
 
     const rec = new Ctor();
     rec.lang = 'ru-RU';
@@ -303,6 +364,7 @@ export function startLiveSpeech(
     rec.onresult = (ev) => {
       if (!active || rec !== recognition) return;
       const now = Date.now();
+      rapidEmptyEndCount = 0;
 
       // Continuous browsers (e.g. Desktop Chrome) may keep one recognizer alive across a >= 3s pause:
       // mark the first new result index after a pause so object switches split reliably.
@@ -317,15 +379,30 @@ export function startLiveSpeech(
 
       let finals = '';
       let interims = '';
+      let prevFinalPiece = '';
 
-      // Rebuild session text safely from results list (prevents Android Chrome duplicate glitches)
+      // Rebuild session text safely from results list (deduplicates Android Chrome cumulative-final glitches)
       for (let i = 0; i < ev.results.length; i++) {
         const res = ev.results[i];
         const piece = (res[0]?.transcript ?? '').trim();
         if (!piece) continue;
         const sep = pauseBeforeResultIndices.has(i) ? ` ${PAUSE_BOUNDARY_MARKER} ` : ' ';
         if (res.isFinal) {
+          const pieceLow = piece.toLowerCase();
+          const prevLow = prevFinalPiece.toLowerCase();
+          if (prevLow && pieceLow === prevLow) {
+            continue;
+          }
+          if (prevLow && pieceLow.startsWith(`${prevLow} `) && finals.toLowerCase().endsWith(prevLow)) {
+            const delta = piece.slice(prevFinalPiece.length).trim();
+            if (delta) {
+              finals = `${finals} ${delta}`;
+            }
+            prevFinalPiece = piece;
+            continue;
+          }
           finals = finals ? `${finals}${sep}${piece}` : piece;
+          prevFinalPiece = piece;
         } else {
           interims = interims ? `${interims}${sep}${piece}` : piece;
         }
@@ -372,22 +449,27 @@ export function startLiveSpeech(
 
       fatalError = true;
       active = false;
+      const remaining = getFullLiveTextRaw();
       clearPendingTimers();
+      detachVisibilityListener();
 
       if (err === 'not-allowed' || err === 'service-not-allowed') {
         callbacks.onError(
           'not-allowed',
-          'Нет доступа к микрофону. Разрешите микрофон в настройках браузера или используйте микрофон клавиатуры.'
+          'Нет доступа к микрофону. Разрешите микрофон в настройках браузера или используйте микрофон клавиатуры.',
+          remaining
         );
       } else if (err === 'network') {
         callbacks.onError(
           'network',
-          'Нет интернета для потоковой диктовки — используйте микрофон на клавиатуре телефона.'
+          'Нет интернета для потоковой диктовки — используйте микрофон на клавиатуре телефона.',
+          remaining
         );
       } else {
         callbacks.onError(
           'unknown',
-          'Не удалось распознать речь. Попробуйте ещё раз или нажмите микрофон на клавиатуре.'
+          'Не удалось распознать речь. Попробуйте ещё раз или нажмите микрофон на клавиатуре.',
+          remaining
         );
       }
     };
@@ -402,15 +484,32 @@ export function startLiveSpeech(
         committedBeforeRestart = committedBeforeRestart
           ? `${committedBeforeRestart} ${segText}`
           : segText;
+        rapidEmptyEndCount = 0;
+      } else {
+        const now = Date.now();
+        if (now - lastEmptyEndAt < 3000) {
+          rapidEmptyEndCount += 1;
+        } else {
+          rapidEmptyEndCount = 1;
+        }
+        lastEmptyEndAt = now;
       }
       currentSessionFinal = '';
       currentInterim = '';
       pauseMarkerInsertedForCurrentSession = false;
       emit();
 
-      if (active && !fatalError) {
-        // Mobile Safari & Chrome stop on long pauses — transparently restart
-        scheduleRespawn(160);
+      if (active && !fatalError && !pausedForHidden) {
+        // Circuit breaker: stop cleanly on rapid abort loops (e.g., incoming call / audio session stolen)
+        if (rapidEmptyEndCount >= 5) {
+          active = false;
+          clearPendingTimers();
+          detachVisibilityListener();
+          callbacks.onStoppedUnexpectedly?.(getFullLiveTextRaw());
+          return;
+        }
+        const delay = rapidEmptyEndCount >= 2 ? 320 : 160;
+        scheduleRespawn(delay);
       }
     };
 
@@ -420,21 +519,35 @@ export function startLiveSpeech(
     } catch {
       fatalError = true;
       active = false;
+      const remaining = getFullLiveTextRaw();
       clearPendingTimers();
+      detachVisibilityListener();
       callbacks.onError(
         'unknown',
-        'Не удалось запустить микрофон. Попробуйте ещё раз.'
+        'Не удалось запустить микрофон. Попробуйте ещё раз.',
+        remaining
       );
     }
   };
 
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   resetAutoStop();
   spawn();
+
+  // If initial synchronous rec.start() threw, return null so caller never enters stuck recording state!
+  if (fatalError || !active) {
+    detachVisibilityListener();
+    return null;
+  }
 
   return {
     stop: () => {
       active = false;
       clearPendingTimers();
+      detachVisibilityListener();
       const fullText = getFullLiveTextRaw();
       teardownCurrentRecognizer('stop');
       return fullText;
@@ -442,6 +555,7 @@ export function startLiveSpeech(
     cancel: () => {
       active = false;
       clearPendingTimers();
+      detachVisibilityListener();
       teardownCurrentRecognizer('abort');
     },
     cutSegment: () => {
@@ -460,6 +574,8 @@ export function startLiveSpeech(
       currentSessionFinal = '';
       currentInterim = '';
       pauseMarkerInsertedForCurrentSession = false;
+      lastSeenResultCount = 0;
+      pauseBeforeResultIndices = new Set<number>();
       lastSpeechAt = Date.now();
       lastObservedDisplayText = stripPauseMarkers(getFullLiveTextRaw());
       if (lastObservedDisplayText) {
@@ -478,7 +594,7 @@ export function startLiveSpeech(
         }
         deleteRestartTimer = window.setTimeout(() => {
           deleteRestartTimer = null;
-          if (!active || fatalError) return;
+          if (!active || fatalError || pausedForHidden) return;
           if (!recognition) {
             scheduleRespawn(40);
           }

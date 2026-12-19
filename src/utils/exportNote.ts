@@ -23,6 +23,7 @@ function makeSafeFilename(note: NoteItem, ext: string): string {
     .replace(/[^a-zA-Zа-яА-ЯёЁ0-9._\-\s]+/g, '')
     .trim()
     .replace(/\s+/g, '_')
+    .replace(/^\.+|\.+$/g, '')
     .slice(0, 50);
   return `${base || 'osmotr'}.${ext}`;
 }
@@ -42,13 +43,15 @@ export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): s
 
   let index = 0;
   for (const group of note.groups) {
-    if (group.remarks.length === 0 && !group.objectName) continue;
+    const header = group.objectName.trim();
+    const nonEmptyRemarks = group.remarks.filter((r) => r.text.trim().length > 0);
+    if (nonEmptyRemarks.length === 0 && !header) continue;
 
-    if (group.objectName) {
-      lines.push(`${group.objectName}:`);
+    if (header) {
+      lines.push(`${header}:`);
     }
 
-    for (const remark of group.remarks) {
+    for (const remark of nonEmptyRemarks) {
       index += 1;
       const timeSuffix = options.includeTime ? ` [${formatRemarkTimeLabel(remark)}]` : '';
       lines.push(`${index}. ${remark.text}${timeSuffix}`);
@@ -82,6 +85,7 @@ export function buildTxtBlob(note: NoteItem, options: ExportOptions): Blob {
 // ---------- LAZY OFFLINE CYRILLIC PDF GENERATION ----------
 
 let cachedFontBase64: { regular: string; bold: string } | null = null;
+let fontLoadPromise: Promise<{ regular: string; bold: string }> | null = null;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -96,24 +100,33 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 async function loadPdfCyrillicFonts(): Promise<{ regular: string; bold: string }> {
   if (cachedFontBase64) return cachedFontBase64;
-  const baseUrl = new URL(import.meta.env.BASE_URL, window.location.href).href;
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  if (fontLoadPromise) return fontLoadPromise;
 
-  const [regRes, boldRes] = await Promise.all([
-    fetch(`${normalizedBase}fonts/Roboto-Regular.ttf`),
-    fetch(`${normalizedBase}fonts/Roboto-Bold.ttf`),
-  ]);
+  fontLoadPromise = (async () => {
+    const baseUrl = new URL(import.meta.env.BASE_URL, window.location.href).href;
+    const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
-  if (!regRes.ok || !boldRes.ok) {
-    throw new Error('Не удалось загрузить кириллические шрифты для PDF');
-  }
+    const [regRes, boldRes] = await Promise.all([
+      fetch(`${normalizedBase}fonts/Roboto-Regular.ttf`),
+      fetch(`${normalizedBase}fonts/Roboto-Bold.ttf`),
+    ]);
 
-  const [regBuf, boldBuf] = await Promise.all([regRes.arrayBuffer(), boldRes.arrayBuffer()]);
-  cachedFontBase64 = {
-    regular: arrayBufferToBase64(regBuf),
-    bold: arrayBufferToBase64(boldBuf),
-  };
-  return cachedFontBase64;
+    if (!regRes.ok || !boldRes.ok) {
+      throw new Error('Не удалось загрузить кириллические шрифты для PDF');
+    }
+
+    const [regBuf, boldBuf] = await Promise.all([regRes.arrayBuffer(), boldRes.arrayBuffer()]);
+    cachedFontBase64 = {
+      regular: arrayBufferToBase64(regBuf),
+      bold: arrayBufferToBase64(boldBuf),
+    };
+    return cachedFontBase64;
+  })().catch((err) => {
+    fontLoadPromise = null;
+    throw err;
+  });
+
+  return fontLoadPromise;
 }
 
 export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Promise<Blob> {
@@ -166,42 +179,47 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
   let index = 0;
 
   for (const group of note.groups) {
-    if (group.remarks.length === 0 && !group.objectName) continue;
+    const header = group.objectName.trim();
+    const nonEmptyRemarks = group.remarks.filter((r) => r.text.trim().length > 0);
+    if (nonEmptyRemarks.length === 0 && !header) continue;
 
-    if (group.objectName) {
-      ensureSpace(11);
+    if (header) {
+      doc.setFont('Roboto', 'bold');
+      doc.setFontSize(11);
+      const headerLines = doc.splitTextToSize(header, maxWidth - 8) as string[];
+      const headerBoxH = Math.max(7.5, headerLines.length * 5.2 + 2.5);
+      ensureSpace(headerBoxH + 3.5);
       doc.setFillColor(
         group.highlighted ? 239 : 241,
         group.highlighted ? 246 : 245,
         group.highlighted ? 255 : 249
       );
-      doc.rect(marginX, y - 4.5, maxWidth, 7.5, 'F');
+      doc.rect(marginX, y - 4.5, maxWidth, headerBoxH, 'F');
       doc.setFillColor(
         group.highlighted ? 59 : 234,
         group.highlighted ? 130 : 88,
         group.highlighted ? 246 : 12
       );
-      doc.rect(marginX, y - 4.5, 1.5, 7.5, 'F');
+      doc.rect(marginX, y - 4.5, 1.5, headerBoxH, 'F');
 
-      doc.setFont('Roboto', 'bold');
-      doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
-      doc.text(group.objectName, marginX + 4, y + 0.5);
-      y += 8;
+      doc.text(headerLines, marginX + 4, y + 0.5);
+      y += headerBoxH + 1;
     }
 
-    for (const remark of group.remarks) {
+    for (const remark of nonEmptyRemarks) {
       index += 1;
       const severity = detectRemarkSeverity(remark.text);
       const isClosure = severity === 'closure';
       const isRestriction = severity === 'restriction';
       const numLabel = `${String(index).padStart(2, '0')}.`;
+      const numColWidth = index >= 100 ? 12.5 : 10;
       const timeSuffix = options.includeTime ? `  [${formatRemarkTimeLabel(remark)}]` : '';
       const fullLine = `${remark.text}${timeSuffix}`;
 
       doc.setFont('Roboto', isClosure || isRestriction ? 'bold' : 'normal');
       doc.setFontSize(10.5);
-      const wrapped = doc.splitTextToSize(fullLine, maxWidth - 11);
+      const wrapped = doc.splitTextToSize(fullLine, maxWidth - numColWidth - 1);
       const blockHeight = wrapped.length * 5.2 + 2.5;
       ensureSpace(blockHeight);
 
@@ -220,7 +238,7 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
       else if (isRestriction) doc.setTextColor(194, 65, 12);
       else doc.setTextColor(15, 23, 42);
       doc.setFont('Roboto', isClosure || isRestriction ? 'bold' : 'normal');
-      doc.text(wrapped, marginX + 10, y);
+      doc.text(wrapped, marginX + numColWidth, y);
       y += blockHeight;
     }
 
@@ -323,9 +341,11 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   let index = 0;
 
   for (const group of note.groups) {
-    if (group.remarks.length === 0 && !group.objectName) continue;
+    const header = group.objectName.trim();
+    const nonEmptyRemarks = group.remarks.filter((r) => r.text.trim().length > 0);
+    if (nonEmptyRemarks.length === 0 && !header) continue;
 
-    if (group.objectName) {
+    if (header) {
       children.push(
         new Paragraph({
           spacing: { before: 200, after: 100 },
@@ -342,7 +362,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
           },
           children: [
             new TextRun({
-              text: ` ${group.objectName}`,
+              text: ` ${header}`,
               bold: true,
               size: 24,
               color: '0F172A',
@@ -353,7 +373,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
       );
     }
 
-    for (const remark of group.remarks) {
+    for (const remark of nonEmptyRemarks) {
       index += 1;
       const severity = detectRemarkSeverity(remark.text);
       const isClosure = severity === 'closure';
@@ -361,7 +381,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
       const textColor = isClosure ? 'B91C1C' : isRestriction ? 'C2410C' : '0F172A';
       const numColor = isClosure ? 'B91C1C' : isRestriction ? 'C2410C' : '64748B';
 
-      const runs = [
+      const runs: InstanceType<typeof TextRun>[] = [
         new TextRun({
           text: `${String(index).padStart(2, '0')}. `,
           bold: true,
@@ -369,14 +389,22 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
           color: numColor,
           font: 'Arial',
         }),
-        new TextRun({
-          text: remark.text,
-          bold: isClosure || isRestriction,
-          size: 22,
-          color: textColor,
-          font: 'Arial',
-        }),
       ];
+
+      // Preserve explicit line breaks inside remarks for OOXML Word documents
+      const textLines = remark.text.split('\n');
+      textLines.forEach((lineText, lineIdx) => {
+        runs.push(
+          new TextRun({
+            text: lineText,
+            break: lineIdx > 0 ? 1 : undefined,
+            bold: isClosure || isRestriction,
+            size: 22,
+            color: textColor,
+            font: 'Arial',
+          })
+        );
+      });
 
       if (options.includeTime) {
         runs.push(
@@ -505,7 +533,10 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 

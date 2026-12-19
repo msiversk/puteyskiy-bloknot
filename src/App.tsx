@@ -86,12 +86,12 @@ export const App: React.FC = () => {
     pendingSavesRef.current.clear();
     saveNotesBatch(items)
       .then(() => {
-        if (notesRef.current.length > 0) {
-          void saveAutoBackupSnapshot(notesRef.current);
-        }
+        void saveAutoBackupSnapshot(notesRef.current);
       })
       .catch(() => {
-        items.forEach((n) => saveNote(n).catch(() => {}));
+        Promise.all(items.map((n) => saveNote(n))).catch(() => {
+          setToast('Ошибка сохранения — проверьте свободное место на телефоне');
+        });
       });
   }, []);
 
@@ -132,20 +132,32 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [rawLoadedNotes, loadedSettings] = await Promise.all([
-        getAllNotes(),
-        loadSettings(),
-      ]);
+      let rawLoadedNotes: NoteItem[] = [];
+      let loadedSettings: AppSettings = { ...DEFAULT_SETTINGS };
+      try {
+        [rawLoadedNotes, loadedSettings] = await Promise.all([
+          getAllNotes(),
+          loadSettings(),
+        ]);
+      } catch {
+        if (mounted) {
+          setToast('Хранилище браузера временно недоступно — данные сохраняются только в текущей вкладке');
+        }
+      }
 
       if (!mounted) return;
 
       let loadedNotes = rawLoadedNotes;
       // Automatic recovery from internal snapshot if main notes store was emptied unexpectedly
       if (loadedNotes.length === 0) {
-        const snapshot = await loadAutoBackupSnapshot();
-        if (snapshot && snapshot.notes.length > 0) {
-          await saveNotesBatch(snapshot.notes);
-          loadedNotes = await getAllNotes();
+        try {
+          const snapshot = await loadAutoBackupSnapshot();
+          if (snapshot && snapshot.notes.length > 0) {
+            await saveNotesBatch(snapshot.notes);
+            loadedNotes = await getAllNotes();
+          }
+        } catch {
+          // ignore
         }
       }
 
@@ -252,7 +264,10 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateNote = useCallback(
-    (noteId: string, patch: Partial<NoteItem>) => {
+    (noteId: string, patch: Partial<NoteItem>, options?: { preserveUndo?: boolean }) => {
+      if (!options?.preserveUndo) {
+        setUndoSnapshot((prev) => (prev?.noteId === noteId ? null : prev));
+      }
       setNotes((prev) => {
         const next = prev
           .map((n) => (n.id === noteId ? { ...n, ...patch, updatedAt: Date.now() } : n))
@@ -260,6 +275,7 @@ export const App: React.FC = () => {
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
             return b.updatedAt - a.updatedAt;
           });
+        notesRef.current = next;
         const updated = next.find((n) => n.id === noteId);
         if (updated) {
           scheduleNoteSave(updated);
@@ -272,15 +288,21 @@ export const App: React.FC = () => {
 
   const handleDeleteNote = async (noteId: string) => {
     pendingSavesRef.current.delete(noteId);
-    await deleteNote(noteId);
-    setNotes((prev) => {
-      const remaining = prev.filter((n) => n.id !== noteId);
-      if (activeNoteId === noteId) {
-        setActiveNoteId(remaining[0]?.id ?? null);
-        setMobileEditorOpen(false);
-      }
-      return remaining;
-    });
+    try {
+      await deleteNote(noteId);
+    } catch {
+      notify('Не удалось удалить заметку из хранилища');
+      return;
+    }
+    const remaining = notesRef.current.filter((n) => n.id !== noteId);
+    notesRef.current = remaining;
+    setNotes(remaining);
+    if (activeNoteId === noteId) {
+      setActiveNoteId(remaining[0]?.id ?? null);
+      setMobileEditorOpen(false);
+    }
+    // Always sync internal backup snapshot (including empty []) so deleted notes never resurrect on reload!
+    void saveAutoBackupSnapshot(remaining);
     if (undoSnapshot?.noteId === noteId) setUndoSnapshot(null);
     notify('Заметка удалена');
   };
@@ -350,8 +372,12 @@ export const App: React.FC = () => {
   // ---------- INSTANT AUTOMATIC RAILWAY PARSING OF DICTATED TEXT ----------
 
   const handleDictationFinished = useCallback(
-    (rawText: string, options?: { forceNewObject?: boolean; silent?: boolean }) => {
-      if (!activeNote) return;
+    (
+      rawText: string,
+      options?: { forceNewObject?: boolean; silent?: boolean; sessionId?: string }
+    ) => {
+      const currentNote = notesRef.current.find((n) => n.id === activeNoteId);
+      if (!currentNote) return;
 
       const segments = parseDictationToSegments(rawText, DEFAULT_RAILWAY_RULES, true);
       if (segments.length === 0) {
@@ -374,16 +400,32 @@ export const App: React.FC = () => {
         }
       }
 
-      const prevGroupsCopy = activeNote.groups.map((g) => ({
+      const prevGroupsCopy = currentNote.groups.map((g) => ({
         ...g,
         remarks: g.remarks.map((r) => ({ ...r })),
       }));
 
-      const appended = appendSegmentsToGroups(activeNote.groups, segments, Date.now());
-      handleUpdateNote(activeNote.id, { groups: appended.groups });
+      const appended = appendSegmentsToGroups(currentNote.groups, segments, Date.now());
+      handleUpdateNote(currentNote.id, { groups: appended.groups }, { preserveUndo: true });
       // Flush immediately after voice dictation so sudden mobile app swipe-close never loses spoken remarks
       window.setTimeout(() => flushPendingSaves(), 0);
-      setUndoSnapshot({ noteId: activeNote.id, previousGroups: prevGroupsCopy });
+
+      // Preserve the initial pre-session snapshot across multi-commit dictation sessions so Undo reverts the whole session!
+      setUndoSnapshot((prev) => {
+        if (
+          options?.sessionId &&
+          prev &&
+          prev.noteId === currentNote.id &&
+          prev.sessionId === options.sessionId
+        ) {
+          return prev;
+        }
+        return {
+          noteId: currentNote.id,
+          sessionId: options?.sessionId,
+          previousGroups: prevGroupsCopy,
+        };
+      });
 
       if (options?.silent) return;
 
@@ -397,7 +439,7 @@ export const App: React.FC = () => {
         notify('Добавлен новый объект');
       }
     },
-    [activeNote, handleUpdateNote, notify]
+    [activeNoteId, handleUpdateNote, flushPendingSaves, notify]
   );
 
   const handleUndoLastDictation = () => {

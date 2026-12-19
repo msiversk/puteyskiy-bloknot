@@ -11,7 +11,7 @@ import {
 interface DocumentPreviewModalProps {
   note: NoteItem;
   onApplyEdits: (patch: { title: string; groups: InspectionGroup[] }) => void;
-  onSaveAndShare: (patch: { title: string; groups: InspectionGroup[] }) => void;
+  onSaveAndShare: (patch: { title: string; groups: InspectionGroup[] } | null) => void;
   onClose: () => void;
 }
 
@@ -49,7 +49,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   };
 
   const handleShare = () => {
-    onSaveAndShare({ title: draftTitle, groups: liveGroups });
+    onSaveAndShare(isDirty ? { title: draftTitle, groups: liveGroups } : null);
   };
 
   return (

@@ -130,4 +130,52 @@ describe('startLiveSpeech silence tracking (v2.5)', () => {
     expect(autoStops).toHaveLength(1);
     expect(autoStops[0]).toBe('');
   });
+
+  it('returns null on synchronous rec.start() throw and deduplicates Android cumulative isFinal results', () => {
+    vi.useFakeTimers();
+    const instances = installMockSpeechRecognition();
+
+    // Android Chrome cumulative-final deduplication
+    const updates: Array<[string, string]> = [];
+    const session = startLiveSpeech({
+      onLiveText: (c, i) => updates.push([c, i]),
+      onError: () => {},
+    });
+    expect(session).not.toBeNull();
+    instances[0].onresult?.({
+      resultIndex: 0,
+      results: [
+        { isFinal: true, 0: { transcript: 'стрелка 5' } },
+        { isFinal: true, 0: { transcript: 'стрелка 5 просадка 8' } },
+      ],
+    });
+    expect(updates[updates.length - 1][0]).toBe('стрелка 5 просадка 8');
+    session?.cancel();
+
+    // Synchronous rec.start() throw MUST return null (never stuck recording UI!)
+    class ThrowingSpeechRecognition {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start() {
+        throw new Error('mic busy');
+      }
+      stop = vi.fn();
+      abort = vi.fn();
+    }
+    (globalThis as unknown as { window: Record<string, unknown> }).window.webkitSpeechRecognition =
+      ThrowingSpeechRecognition;
+
+    const errors: string[] = [];
+    const failedSession = startLiveSpeech({
+      onLiveText: () => {},
+      onError: (_c, msg) => errors.push(msg),
+    });
+    expect(failedSession).toBeNull();
+    expect(errors).toHaveLength(1);
+  });
 });

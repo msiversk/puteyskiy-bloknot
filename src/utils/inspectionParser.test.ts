@@ -400,4 +400,61 @@ describe('inspectionParser', () => {
       expect(r.text).not.toContain('OBJECT');
     }
   });
+
+  it('v2.8 expert audit: punctuation after commands, non-greedy station/bridge names, decimals, and trailing clause guards', () => {
+    // 1. Comma/colon/period after Далее / Новый объект MUST still extract the next object cleanly!
+    const punctCmd = parseDictationToSegments(
+      'Стрелка 2 просадка 8. Далее, стрелка 4 уширение 1532. Новый объект: Путь 3 перекос 12',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gPunct } = appendSegmentsToGroups([], punctCmd, 1000);
+    expect(gPunct.map((g) => g.objectName)).toEqual([
+      'Стрелочный перевод №2',
+      'Стрелочный перевод №4',
+      'Путь №3',
+    ]);
+
+    // 2. Non-greedy 1-word Station & Bridge names + 2-word Перегон
+    const st = parseDictationToSegments('Станция Сиверская просадка 10', DEFAULT_RAILWAY_RULES, true);
+    expect(st[0].objectName).toBe('Станция Сиверская');
+    expect(st[0].remarkText).toBe('Просадка 10 мм');
+
+    const br = parseDictationToSegments('Мост через Оредеж подмыв опоры', DEFAULT_RAILWAY_RULES, true);
+    expect(br[0].objectName).toBe('Мост через Оредеж');
+    expect(br[0].remarkText).toBe('Подмыв опоры');
+
+    // 3. Spoken decimal "два запятая пять" MUST NOT split on comma
+    const dec = parseDictationToSegments(
+      'Стрелка 5 понижение остряка два запятая пять миллиметра',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(dec[0].remarkText).toBe('Понижение остряка 2,5 мм');
+
+    // 4. Trailing prepositional clause must NOT create empty orphan group, and "ограничение 40 километров в час" stays clean
+    const trailing = parseDictationToSegments(
+      'Ограничение скорости 40 километров в час по 2-му главному пути',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(trailing).toHaveLength(1);
+    expect(trailing[0].remarkText).toBe('Ограничение скорости 40 км/ч по 2-му главному пути');
+
+    // 5. Dangling "и далее" / "а дальше" + noun "виден след" + "на 10 м дальше"
+    const conj = parseDictationToSegments(
+      'Стрелка 2 ослаблены болты и далее просадка 8, а дальше перекос 10',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gConj } = appendSegmentsToGroups([], conj, 2000);
+    expect(gConj[0].remarks.map((r) => r.text)).toEqual([
+      'Ослаблены болты',
+      'Просадка 8 мм',
+      'Перекос 10 мм',
+    ]);
+
+    const nounSled = parseDictationToSegments('На остряке виден след', DEFAULT_RAILWAY_RULES, true);
+    expect(nounSled[0].remarkText).toBe('На остряке виден след');
+  });
 });

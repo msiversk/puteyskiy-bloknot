@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ChevronLeft,
   Delete,
@@ -40,6 +41,7 @@ import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 export interface UndoSnapshot {
   noteId: string;
+  sessionId?: string;
   previousGroups: InspectionGroup[];
 }
 
@@ -57,7 +59,7 @@ interface NoteEditorProps {
   onRequestDeleteNote: () => void;
   onDictationFinished: (
     rawText: string,
-    options?: { forceNewObject?: boolean; silent?: boolean }
+    options?: { forceNewObject?: boolean; silent?: boolean; sessionId?: string }
   ) => void;
   onUndoLastDictation: () => void;
   onOpenShare: () => void;
@@ -134,9 +136,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onNotify,
 }) => {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const editorScrollRef = useRef<HTMLDivElement | null>(null);
   const speechSessionRef = useRef<LiveSpeechSession | null>(null);
+  const dictationSessionIdRef = useRef<string | null>(null);
   const timerRef = useRef<number | null>(null);
   const remarkInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+  const groupInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartPos = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
@@ -191,7 +196,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [backSwipeX, setBackSwipeX] = useState(0);
 
   const handleEditorTouchStart = (e: React.TouchEvent) => {
-    if (isRecording || keyboardModalOpen || docModalOpen || !e.touches || e.touches.length !== 1) return;
+    if (
+      isRecording ||
+      keyboardModalOpen ||
+      docModalOpen ||
+      overflowOpen ||
+      (typeof window !== 'undefined' && window.innerWidth >= 860) ||
+      !e.touches ||
+      e.touches.length !== 1
+    ) {
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (
       target &&
@@ -240,6 +255,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
+  const handleEditorTouchCancel = () => {
+    backSwipeStartRef.current = null;
+    isBackSwipingRef.current = false;
+    backSwipeXRef.current = 0;
+    setBackSwipeX(0);
+  };
+
   // Keep screen awake during dictation OR throughout the whole visible inspection
   useScreenWakeLock(isRecording || (keepScreenAwake === 'editor' && isEditorVisible));
 
@@ -256,17 +278,53 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
+    setIsRecording(false);
+    setLiveStatus('listening');
+    setElapsedSec(0);
+    setLiveConfirmed('');
+    setLiveInterim('');
+    hadLiveCommitsRef.current = false;
+    dictationSessionIdRef.current = null;
     return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      if (cancelConfirmTimerRef.current) window.clearTimeout(cancelConfirmTimerRef.current);
-      if (deleteHoldTimeoutRef.current) window.clearTimeout(deleteHoldTimeoutRef.current);
-      if (deleteHoldIntervalRef.current) window.clearInterval(deleteHoldIntervalRef.current);
+      if (timerRef.current) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      if (cancelConfirmTimerRef.current) {
+        window.clearTimeout(cancelConfirmTimerRef.current);
+        cancelConfirmTimerRef.current = null;
+      }
+      if (deleteHoldTimeoutRef.current) {
+        window.clearTimeout(deleteHoldTimeoutRef.current);
+        deleteHoldTimeoutRef.current = null;
+      }
+      if (deleteHoldIntervalRef.current) {
+        window.clearInterval(deleteHoldIntervalRef.current);
+        deleteHoldIntervalRef.current = null;
+      }
       if (speechSessionRef.current) {
-        speechSessionRef.current.cancel();
+        const leftover = speechSessionRef.current.stop();
         speechSessionRef.current = null;
+        if (leftover.trim()) {
+          onDictationFinishedRef.current(leftover, {
+            forceNewObject: awaitingNewObjectRef.current || undefined,
+            silent: true,
+            sessionId: dictationSessionIdRef.current ?? undefined,
+          });
+        }
       }
     };
   }, [note.id]);
+
+  // Keep the live big-letter dictation box scrolled into view while dictating
+  useEffect(() => {
+    if (!isRecording) return;
+    const el = editorScrollRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [isRecording, liveConfirmed, liveInterim, note.groups.length]);
 
   const summary = useMemo(() => computeNoteSummary(note.groups), [note.groups]);
 
@@ -420,12 +478,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
 
     onUpdateNote({ groups: nextGroups });
-    setEditingGroupId(null);
-    setSelectedRemarkId(newRemark.id);
-    setEditingRemarkId(newRemark.id);
-    requestAnimationFrame(() => {
-      remarkInputRefs.current.get(newRemark.id)?.focus();
+    flushSync(() => {
+      setEditingGroupId(null);
+      setSelectedRemarkId(newRemark.id);
+      setEditingRemarkId(newRemark.id);
     });
+    const el = remarkInputRefs.current.get(newRemark.id);
+    if (el) {
+      el.focus();
+    }
   };
 
   const handleAddManualObject = () => {
@@ -437,9 +498,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       remarks: [{ id: generateId(), text: '', createdAt: now }],
     };
     onUpdateNote({ groups: [...note.groups, newGroup] });
-    setSelectedRemarkId(null);
-    setEditingRemarkId(null);
-    setEditingGroupId(newGroup.id);
+    flushSync(() => {
+      setSelectedRemarkId(null);
+      setEditingRemarkId(null);
+      setEditingGroupId(newGroup.id);
+    });
+    const el = groupInputRefs.current.get(newGroup.id);
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
   };
 
   // ---------- LIVE STREAMING DICTATION (INSTANT WORD-BY-WORD!) ----------
@@ -468,6 +536,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleStartDictation = () => {
+    if (speechSessionRef.current || isRecording) return;
+    clearTimers();
     prepareBeepAudio();
 
     if (document.activeElement instanceof HTMLElement) {
@@ -481,6 +551,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setAwaitingNewObject(false);
     setLiveStatus('listening');
     hadLiveCommitsRef.current = false;
+    dictationSessionIdRef.current = generateId();
     setLiveConfirmed('');
     setLiveInterim('');
 
@@ -504,12 +575,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         onDictationFinishedRef.current(chunk, {
           forceNewObject: forceObj || undefined,
           silent: true,
+          sessionId: dictationSessionIdRef.current ?? undefined,
         });
       },
       onAutoStop: (remainingText) => {
         clearTimers();
         speechSessionRef.current = null;
         const forceObj = awaitingNewObjectRef.current;
+        const sid = dictationSessionIdRef.current ?? undefined;
+        dictationSessionIdRef.current = null;
         hadLiveCommitsRef.current = false;
         setIsRecording(false);
         setAwaitingNewObject(false);
@@ -524,35 +598,76 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           onDictationFinishedRef.current(remainingText, {
             forceNewObject: forceObj || undefined,
             silent: true,
+            sessionId: sid,
           });
         }
         onNotifyRef.current('Диктовка остановлена после 2 мин тишины');
       },
-      onError: (code, message) => {
+      onError: (code, message, remainingText) => {
         clearTimers();
         speechSessionRef.current = null;
+        const forceObj = awaitingNewObjectRef.current;
+        const sid = dictationSessionIdRef.current ?? undefined;
+        dictationSessionIdRef.current = null;
+        hadLiveCommitsRef.current = false;
         setIsRecording(false);
+        setAwaitingNewObject(false);
+        setConfirmCancel(false);
         setLiveStatus('listening');
         setLiveConfirmed('');
         setLiveInterim('');
 
+        const leftover = (remainingText ?? '').trim();
         if (code === 'network' || code === 'not-supported') {
-          // Seamless offline fallback using the phone's built-in offline keyboard microphone
+          if (leftover) {
+            onDictationFinishedRef.current(leftover, {
+              forceNewObject: forceObj || undefined,
+              silent: true,
+              sessionId: sid,
+            });
+          }
           setKeyboardDraft('');
           setKeyboardModalOpen(true);
           onNotifyRef.current(message);
         } else {
+          if (leftover) {
+            onDictationFinishedRef.current(leftover, {
+              forceNewObject: forceObj || undefined,
+              silent: true,
+              sessionId: sid,
+            });
+          }
           onNotifyRef.current(message);
         }
       },
-      onStoppedUnexpectedly: () => {
+      onStoppedUnexpectedly: (remainingText) => {
         clearTimers();
+        speechSessionRef.current = null;
+        const forceObj = awaitingNewObjectRef.current;
+        const sid = dictationSessionIdRef.current ?? undefined;
+        dictationSessionIdRef.current = null;
+        hadLiveCommitsRef.current = false;
         setIsRecording(false);
+        setAwaitingNewObject(false);
+        setConfirmCancel(false);
         setLiveStatus('listening');
+        setLiveConfirmed('');
+        setLiveInterim('');
+        if ((remainingText ?? '').trim()) {
+          onDictationFinishedRef.current(remainingText!, {
+            forceNewObject: forceObj || undefined,
+            silent: true,
+            sessionId: sid,
+          });
+        }
+        onNotifyRef.current('Микрофон остановлен системой — надиктованное сохранено');
       },
     });
 
-    if (!session) return;
+    if (!session) {
+      dictationSessionIdRef.current = null;
+      return;
+    }
 
     speechSessionRef.current = session;
     setIsRecording(true);
@@ -580,7 +695,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const forceObj = awaitingNewObject;
     setAwaitingNewObject(false);
     setLiveStatus('saved');
-    onDictationFinished(chunk, forceObj ? { forceNewObject: true } : undefined);
+    onDictationFinished(chunk, {
+      forceNewObject: forceObj || undefined,
+      sessionId: dictationSessionIdRef.current ?? undefined,
+    });
   };
 
   const handleLiveNewObject = () => {
@@ -591,25 +709,25 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     triggerHaptic(24, vibrationEnabled);
 
     if (chunk.trim()) {
-      // Save whatever was dictated so far (either into current object, or as the awaited object)
       hadLiveCommitsRef.current = true;
       const forceObj = awaitingNewObject;
-      onDictationFinished(chunk, forceObj ? { forceNewObject: true } : undefined);
+      onDictationFinished(chunk, {
+        forceNewObject: forceObj || undefined,
+        sessionId: dictationSessionIdRef.current ?? undefined,
+      });
       setAwaitingNewObject(true);
       onNotify('Назовите новый объект (стрелка, путь, мост…)');
       return;
     }
 
-    // Buffer was empty -> toggle awaitingNewObject cleanly
-    setAwaitingNewObject((prev) => {
-      const next = !prev;
-      onNotify(
-        next
-          ? 'Назовите новый объект (стрелка, путь, мост…)'
-          : 'Режим нового объекта отменён'
-      );
-      return next;
-    });
+    // Buffer was empty -> toggle awaitingNewObject cleanly outside React state updater
+    const next = !awaitingNewObject;
+    setAwaitingNewObject(next);
+    onNotify(
+      next
+        ? 'Назовите новый объект (стрелка, путь, мост…)'
+        : 'Режим нового объекта отменён'
+    );
   };
 
   const handleDeleteWordDown = (e: React.PointerEvent) => {
@@ -618,9 +736,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (!session) return;
     stopDeleteHold();
 
-    if (session.deleteLastWord()) {
-      triggerHaptic(14, vibrationEnabled);
-    }
+    const remainingBefore = `${liveConfirmed} ${liveInterim}`.trim().split(/\s+/).filter(Boolean).length;
+    const removed = session.deleteLastWord();
+    if (!removed) return;
+
+    triggerHaptic(14, vibrationEnabled);
+
+    // If that was the last word, do NOT arm continuous hold timer (button will become disabled and drop pointerup!)
+    if (remainingBefore <= 1) return;
+
+    window.addEventListener('pointerup', stopDeleteHold, { once: true });
+    window.addEventListener('pointercancel', stopDeleteHold, { once: true });
 
     // Hold button to erase words continuously like a keyboard Backspace
     deleteHoldTimeoutRef.current = window.setTimeout(() => {
@@ -636,13 +762,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleStopDictation = () => {
-    const session = speechSessionRef.current;
-    if (!session) return;
-
     clearTimers();
+    const session = speechSessionRef.current;
     speechSessionRef.current = null;
-    const finalSpokenText = session.stop();
+    const finalSpokenText = session ? session.stop() : '';
     const forceObj = awaitingNewObject;
+    const sid = dictationSessionIdRef.current ?? undefined;
+    dictationSessionIdRef.current = null;
     const hadCommits = hadLiveCommitsRef.current;
     hadLiveCommitsRef.current = false;
     setIsRecording(false);
@@ -663,7 +789,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       return;
     }
 
-    onDictationFinished(finalSpokenText, forceObj ? { forceNewObject: true } : undefined);
+    onDictationFinished(finalSpokenText, {
+      forceNewObject: forceObj || undefined,
+      sessionId: sid,
+    });
   };
 
   const handleCancelTap = () => {
@@ -727,7 +856,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onTouchStart={handleEditorTouchStart}
       onTouchMove={handleEditorTouchMove}
       onTouchEnd={handleEditorTouchEnd}
-      onTouchCancel={handleEditorTouchEnd}
+      onTouchCancel={handleEditorTouchCancel}
     >
       {/* CLEAN TOP BAR */}
       <header className="editor-topbar">
@@ -815,6 +944,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       {/* MAIN SCROLL AREA — UNIFIED DOCUMENT SHEET */}
       <div
+        ref={editorScrollRef}
         className="editor-scroll"
         onClick={() => {
           dismissAllEditing();
@@ -906,12 +1036,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                             dismissAllEditing();
                             return;
                           }
-                          setSelectedRemarkId(null);
-                          setEditingGroupId(group.id);
+                          flushSync(() => {
+                            setSelectedRemarkId(null);
+                            setEditingGroupId(group.id);
+                          });
+                          const grpInput = groupInputRefs.current.get(group.id);
+                          if (grpInput) {
+                            grpInput.focus();
+                            grpInput.setSelectionRange(grpInput.value.length, grpInput.value.length);
+                          }
                         }}
                       >
                         {!isRecording && editingGroupId === group.id ? (
                           <input
+                            ref={(el) => {
+                              if (el) groupInputRefs.current.set(group.id, el);
+                              else groupInputRefs.current.delete(group.id);
+                            }}
                             className="object-name-input"
                             autoFocus
                             value={group.objectName}
@@ -1034,16 +1175,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                 return;
                               }
 
-                              // 2nd tap on already-selected remark -> open keyboard for editing!
+                              // 2nd tap on already-selected remark -> open keyboard synchronously (iOS Safari safe!)
                               if (selectedRemarkId === remark.id) {
-                                setEditingRemarkId(remark.id);
-                                requestAnimationFrame(() => {
-                                  const el = remarkInputRefs.current.get(remark.id);
-                                  if (el) {
-                                    el.focus();
-                                    el.setSelectionRange(el.value.length, el.value.length);
-                                  }
+                                flushSync(() => {
+                                  setEditingRemarkId(remark.id);
                                 });
+                                const el = remarkInputRefs.current.get(remark.id);
+                                if (el) {
+                                  el.focus();
+                                  el.setSelectionRange(el.value.length, el.value.length);
+                                }
                                 return;
                               }
 
@@ -1106,14 +1247,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                     type="button"
                                     className="mini-btn accent"
                                     onClick={() => {
-                                      setEditingRemarkId(remark.id);
-                                      requestAnimationFrame(() => {
-                                        const el = remarkInputRefs.current.get(remark.id);
-                                        if (el) {
-                                          el.focus();
-                                          el.setSelectionRange(el.value.length, el.value.length);
-                                        }
+                                      flushSync(() => {
+                                        setEditingRemarkId(remark.id);
                                       });
+                                      const el = remarkInputRefs.current.get(remark.id);
+                                      if (el) {
+                                        el.focus();
+                                        el.setSelectionRange(el.value.length, el.value.length);
+                                      }
                                     }}
                                   >
                                     <Pencil size={13} />
@@ -1337,7 +1478,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             onNotify('Изменения сохранены в осмотр');
           }}
           onSaveAndShare={(patch) => {
-            onUpdateNote(patch);
+            if (patch) {
+              onUpdateNote(patch);
+            }
             setDocModalOpen(false);
             onOpenShare();
           }}

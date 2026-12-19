@@ -95,17 +95,63 @@ function openDB(): Promise<IDBDatabase> {
       }
     };
 
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      // iOS Safari routinely closes idle IndexedDB connections when PWA goes backgrounded —
+      // clear cached promise so the next read/write reopens cleanly instead of failing forever!
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        dbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB open blocked'));
+    };
   });
 
   return dbPromise;
+}
+
+async function withDB<T>(op: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  try {
+    const db = await openDB();
+    return await op(db);
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    if (name === 'InvalidStateError' || name === 'TransactionInactiveError') {
+      dbPromise = null;
+      const freshDb = await openDB();
+      return await op(freshDb);
+    }
+    throw err;
+  }
 }
 
 function txDone<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+  });
+}
+
+function txComplete(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction error'));
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -174,40 +220,43 @@ function normalizeNoteRecord(raw: Record<string, unknown>): NoteItem {
 // ---------- NOTES ----------
 
 export async function getAllNotes(): Promise<NoteItem[]> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NOTES, 'readonly');
-  const rawNotes = await txDone(tx.objectStore(STORE_NOTES).getAll());
-  const notes = rawNotes.map((r) => normalizeNoteRecord(r as Record<string, unknown>));
-  return notes.sort((a, b) => {
-    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-    return b.updatedAt - a.updatedAt;
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_NOTES, 'readonly');
+    const rawNotes = await txDone(tx.objectStore(STORE_NOTES).getAll());
+    const notes = rawNotes.map((r) => normalizeNoteRecord(r as Record<string, unknown>));
+    return notes.sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    });
   });
 }
 
 export async function saveNote(note: NoteItem): Promise<NoteItem> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NOTES, 'readwrite');
-  await txDone(tx.objectStore(STORE_NOTES).put(note));
-  return note;
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_NOTES, 'readwrite');
+    tx.objectStore(STORE_NOTES).put(note);
+    await txComplete(tx);
+    return note;
+  });
 }
 
 export async function saveNotesBatch(notes: NoteItem[]): Promise<void> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NOTES, 'readwrite');
-  const store = tx.objectStore(STORE_NOTES);
-  for (const n of notes) {
-    store.put(n);
-  }
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_NOTES, 'readwrite');
+    const store = tx.objectStore(STORE_NOTES);
+    for (const n of notes) {
+      store.put(n);
+    }
+    await txComplete(tx);
   });
 }
 
 export async function deleteNote(noteId: string): Promise<void> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NOTES, 'readwrite');
-  await txDone(tx.objectStore(STORE_NOTES).delete(noteId));
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_NOTES, 'readwrite');
+    tx.objectStore(STORE_NOTES).delete(noteId);
+    await txComplete(tx);
+  });
 }
 
 export function createEmptyNote(): NoteItem {
@@ -239,34 +288,37 @@ export function updateRemarkWithGrace(
 // ---------- SETTINGS ----------
 
 export async function loadSettings(): Promise<AppSettings> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_SETTINGS, 'readonly');
-  const row = await txDone(tx.objectStore(STORE_SETTINGS).get('appSettings'));
-  if (!row?.value) return { ...DEFAULT_SETTINGS };
-  return {
-    fontSize: row.value.fontSize ?? DEFAULT_SETTINGS.fontSize,
-    theme: row.value.theme ?? DEFAULT_SETTINGS.theme,
-    soundVolume:
-      typeof row.value.soundVolume === 'number'
-        ? row.value.soundVolume
-        : DEFAULT_SETTINGS.soundVolume,
-    vibrationEnabled:
-      typeof row.value.vibrationEnabled === 'boolean'
-        ? row.value.vibrationEnabled
-        : DEFAULT_SETTINGS.vibrationEnabled,
-    keepScreenAwake:
-      row.value.keepScreenAwake === 'editor' || row.value.keepScreenAwake === 'dictation'
-        ? row.value.keepScreenAwake
-        : DEFAULT_SETTINGS.keepScreenAwake,
-    lastBackupAt:
-      typeof row.value.lastBackupAt === 'number' ? row.value.lastBackupAt : undefined,
-  };
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_SETTINGS, 'readonly');
+    const row = await txDone(tx.objectStore(STORE_SETTINGS).get('appSettings'));
+    if (!row?.value) return { ...DEFAULT_SETTINGS };
+    return {
+      fontSize: row.value.fontSize ?? DEFAULT_SETTINGS.fontSize,
+      theme: row.value.theme ?? DEFAULT_SETTINGS.theme,
+      soundVolume:
+        typeof row.value.soundVolume === 'number'
+          ? row.value.soundVolume
+          : DEFAULT_SETTINGS.soundVolume,
+      vibrationEnabled:
+        typeof row.value.vibrationEnabled === 'boolean'
+          ? row.value.vibrationEnabled
+          : DEFAULT_SETTINGS.vibrationEnabled,
+      keepScreenAwake:
+        row.value.keepScreenAwake === 'editor' || row.value.keepScreenAwake === 'dictation'
+          ? row.value.keepScreenAwake
+          : DEFAULT_SETTINGS.keepScreenAwake,
+      lastBackupAt:
+        typeof row.value.lastBackupAt === 'number' ? row.value.lastBackupAt : undefined,
+    };
+  });
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  const db = await openDB();
-  const tx = db.transaction(STORE_SETTINGS, 'readwrite');
-  await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'appSettings', value: settings }));
+  return withDB(async (db) => {
+    const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+    tx.objectStore(STORE_SETTINGS).put({ key: 'appSettings', value: settings });
+    await txComplete(tx);
+  });
 }
 
 // ---------- AUTOMATIC INTERNAL SNAPSHOT BACKUP (INSIDE APP STORAGE) ----------
@@ -278,13 +330,15 @@ export interface AutoBackupSnapshot {
 
 export async function saveAutoBackupSnapshot(notes: NoteItem[]): Promise<void> {
   try {
-    const db = await openDB();
-    const tx = db.transaction(STORE_SETTINGS, 'readwrite');
-    const snapshot: AutoBackupSnapshot = {
-      savedAt: Date.now(),
-      notes,
-    };
-    await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'autoBackupSnapshot', value: snapshot }));
+    await withDB(async (db) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      const snapshot: AutoBackupSnapshot = {
+        savedAt: Date.now(),
+        notes,
+      };
+      tx.objectStore(STORE_SETTINGS).put({ key: 'autoBackupSnapshot', value: snapshot });
+      await txComplete(tx);
+    });
   } catch {
     // Non-fatal internal snapshot failure
   }

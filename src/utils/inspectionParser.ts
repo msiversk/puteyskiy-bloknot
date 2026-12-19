@@ -68,11 +68,17 @@ export function cleanWhisperHallucinations(raw: string): string {
     text = text.replace(re, ' ');
   }
 
-  // Strip truncated trailing command like "...шпал. След" or "...просадка дальше",
-  // while preserving natural Russian endings like "...и так далее" or "...чуть дальше".
+  // Strip truncated trailing command like "...шпал. След" or "...просадка дальше."
+  // while preserving natural Russian endings like "...и так далее", "...чуть дальше", and noun "...виден след".
   text = text.replace(
-    /(^|[.!?,;:\s]+)(след\.?|следую?щ[а-яё]*|нов(?:ая|ой)\s+строк[а-яё]*|нов(?:ое|ого)\s+замечан[а-яё]*|далее|дальше)\s*$/i,
+    /(^|[.!?,;:\s]+)(след\.?|следую?щ[а-яё]*|нов(?:ая|ой)\s+строк[а-яё]*|нов(?:ое|ого)\s+замечан[а-яё]*|далее|дальше)[.!?]*\s*$/i,
     (match, sep: string, word: string, offset: number, full: string) => {
+      if (/^след\.?$/i.test(word)) {
+        // Only strip trailing "след" when it starts a sentence (not a noun like "виден след")
+        if (offset > 0 && !/[.!?]\s*$/.test(sep)) {
+          return match;
+        }
+      }
       if (/^(?:далее|дальше)$/i.test(word)) {
         const leftContext = full.slice(Math.max(0, offset - 20), offset + sep.length).trim();
         if (/(?:^|[\s,])(?:и\s+так|так|чуть|немного|ещ[её]|не)$/i.test(leftContext)) {
@@ -100,15 +106,40 @@ export function cleanWhisperHallucinations(raw: string): string {
   return text;
 }
 
+const SPOKEN_DECIMAL_LEFT_RE =
+  /(?:^|[\s,.;:(])(?:\d{1,2}|ноль|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать|тринадцать|четырнадцать|пятнадцать|шестнадцать|семнадцать|восемнадцать|девятнадцать|двадцать|тридцать|сорок|пятьдесят)\s*$/i;
+const SPOKEN_DECIMAL_RIGHT_RE =
+  /^\s*(?:[1-9]|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять)(?=$|[^а-яёa-z0-9])/i;
+
 function applySpokenPunctuation(input: string): string {
   let out = input;
 
+  // Convert direct digit decimals ("2 запятая 5", "2 точка 5") before punctuation expansion
+  out = out.replace(/(\d{1,2})\s+(?:запятая|точка)\s+([0-9])(?=$|[^а-яёa-z0-9])/gi, '$1,$2');
+
   out = out.replace(/(^|[^а-яёa-z0-9])тире(?=$|[^а-яёa-z0-9])/gi, '$1 — ');
-  out = out.replace(/(^|[^а-яёa-z0-9])запятая(?=$|[^а-яёa-z0-9])/gi, '$1, ');
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])запятая(?=$|[^а-яёa-z0-9])/gi,
+    (match, p1: string, offset: number, full: string) => {
+      const left = full.slice(Math.max(0, offset - 25), offset + p1.length);
+      const right = full.slice(offset + match.length, offset + match.length + 20);
+      if (SPOKEN_DECIMAL_LEFT_RE.test(left) && SPOKEN_DECIMAL_RIGHT_RE.test(right)) {
+        return match; // Preserve for Layer 4 decimal normalizer ("два запятая пять" -> "2,5")
+      }
+      return `${p1}, `;
+    }
+  );
   out = out.replace(/(^|[^а-яёa-z0-9])двоеточие(?=$|[^а-яёa-z0-9])/gi, '$1: ');
   out = out.replace(
     /(^|[^а-яёa-z0-9])точка(?!\s+(?:промер|осмотр|измерен|контрол))(?=$|[^а-яёa-z0-9])/gi,
-    '$1. '
+    (match, p1: string, offset: number, full: string) => {
+      const left = full.slice(Math.max(0, offset - 25), offset + p1.length);
+      const right = full.slice(offset + match.length, offset + match.length + 20);
+      if (SPOKEN_DECIMAL_LEFT_RE.test(left) && SPOKEN_DECIMAL_RIGHT_RE.test(right)) {
+        return match;
+      }
+      return `${p1}. `;
+    }
   );
 
   return out
@@ -161,7 +192,7 @@ export function detectRemarkSeverity(text: string): RemarkSeverity {
   // Explicit speed restriction / ОДР / broken rail / broken joint (guarded against negations)
   if (
     !NEGATED_RESTRICTION_RE.test(lower) &&
-    /(^|[^а-яё])(ограничени[еяю]|ограничить|ограничен[аоы]?|огр\.?|выдано\s+предупреждени[ея]|предупреждени[ея]\s+по\s+скорости|скорость\s+(?:до|не\s+более)?\s*\d+\s*(?:км\/ч)?|выдано\s+\d+\s*км\/ч|одр|остродефектн[а-яё]*|излом\s+рельс[а-яё]*|разрыв\s+стык[а-яё]*)(?=$|[^а-яё])/i.test(
+    /(^|[^а-яё])(ограничени[еяю]|ограничить|ограничен[аоы]?|огр\.?|выдан[оа]?\s+предупреждени[ея]|выдать\s+предупреждени[ея]|предупреждени[ея]\s+(?:по\s+скорости|(?:на\s+|до\s+)?\d+\s*км\/ч)|скорость\s+(?:до|не\s+более)?\s*\d+\s*(?:км\/ч)?|выдано\s+\d+\s*км\/ч|одр|остродефектн[а-яё]*|излом\s+рельс[а-яё]*|разрыв\s+стык[а-яё]*)(?=$|[^а-яё])/i.test(
       lower
     )
   ) {
@@ -257,10 +288,16 @@ export function formatObjectBreakdownLine(summary: NoteSummary): string | null {
 
 function normalizeSpeedMentions(text: string): string {
   return text.replace(
-    /(ограничени[ея]\s*(?:скорости)?\s*(?:до\s*)?)(\d{1,3})(?!\s*(?:км\/ч|мм|м(?=$|[^а-яё])|см))/gi,
+    /(ограничени[ея]\s*(?:скорости)?\s*(?:до\s*)?)(\d{1,3})(?!\d)(?!\s*(?:км\/ч|км(?=$|[^а-яё])|мм|м(?=$|[^а-яё])|см|[-–—]))/gi,
     (_, prefix: string, speed: string) => {
       const hasSkorosti = /скорости/i.test(prefix);
-      return `${hasSkorosti ? prefix.trim() : 'ограничение скорости'} ${speed} км/ч`;
+      const isCap = /^[А-ЯЁ]/.test(prefix);
+      const base = hasSkorosti
+        ? prefix.trim()
+        : isCap
+          ? 'Ограничение скорости'
+          : 'ограничение скорости';
+      return `${base} ${speed} км/ч`;
     }
   );
 }
@@ -376,8 +413,11 @@ function normalizeTrackHeaderNominative(rawTrack: string): string {
 const SECTION_PREDICATE_GUARD_RE =
   /^(?:закрыт|открыт|свобод|занят|проверен|требу|имеет|находит|осмотрен|работа)/i;
 
+const SECTION_DEFECT_WORD_RE =
+  /^(?:просадк|перекос|уширен|сужен|выплеск|износ|накат|наплыв|трещин|скол|излом|подмыв|размыв|замен|установ|закреп|очист|выруб|пополн|ослабл|отсутств|негодн|гнил|куст|провис|дефект|ограничен|закрыт|шаблон|зазор|уровен|болт|шпал|рельс|остряк|крестовин|брус|неприлегани|выкрашивани|рихтовк|подбивк|перешивк|выправк|шлифовк|наплавк|пучин|в\s+стык|по\s+пш)/i;
+
 const TRACK_PREDICATE_GUARD_RE =
-  /^(?:требует|закрыт|открыт|свободен|занят|имеет|просаж|перекош|в\s+исправн)/i;
+  /^(?:требу(?:ет|ют)|закрыт[аоы]?|открыт[аоы]?|свобод(?:ен|ны)|занят[аоы]?|име(?:ет|ют)|просаж|перекош|осмотрен[аоы]?|проверен[аоы]?|в\s+исправн)/i;
 
 // Known child object starts that may immediately follow a Station/Haul name without punctuation
 const CHILD_OBJECT_START_RE =
@@ -396,7 +436,7 @@ interface ExtractedObject {
  * Extracts a leading railway or ИССО object header from an ALREADY-NORMALIZED segment.
  */
 function extractLeadingObject(text: string): ExtractedObject {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/^[\s.,:;—–-]+/, '').trim();
   if (!trimmed) {
     return { objectName: null, objectType: 'general', isSection: false, remarkText: '' };
   }
@@ -434,15 +474,16 @@ function extractLeadingObject(text: string): ExtractedObject {
       };
     }
 
-    // Match 1-2 word name or "Name1 — Name2" before punctuation or a child object start
+    // Match 1-2 word name or "Name1 — Name2" (incl. 2-word station names like "Белая Калитва — Лихая")
     const nameMatch = rest.match(
-      /^([А-ЯЁа-яёA-Za-z0-9-]+(?:\s*[—–-]\s*[А-ЯЁа-яёA-Za-z0-9-]+|\s+[А-ЯЁа-яёA-Za-z0-9-]+)?)(.*)$/
+      /^([А-ЯЁа-яёA-Za-z0-9-]+(?:\s+[А-ЯЁ][а-яё-]+)?\s*[—–-]\s*[А-ЯЁа-яёA-Za-z0-9-]+(?:\s+[А-ЯЁ][а-яё-]+)?|[А-ЯЁа-яёA-Za-z0-9-]+(?:\s+[А-ЯЁа-яёA-Za-z0-9-]+)?)(.*)$/
     );
     if (nameMatch) {
       let rawName = nameMatch[1].trim();
       let tail = (nameMatch[2] || '').trim();
 
-      // If second word of rawName is actually start of a child object or preposition ("на", "по"), push it back to tail
+      // Push 2nd word back to tail when it is a preposition, child object, number, predicate, defect word,
+      // or lowercase word after a capitalized station/haul name (preserves "Белая Калитва", splits "Сиверская просадка")
       const nameWords = rawName.split(/\s+/);
       if (
         nameWords.length === 2 &&
@@ -451,7 +492,9 @@ function extractLeadingObject(text: string): ExtractedObject {
         (/^(?:на|по|в|у|за|до|от|при)$/i.test(nameWords[1]) ||
           CHILD_OBJECT_START_RE.test(nameWords[1]) ||
           /^\d+$/.test(nameWords[1]) ||
-          SECTION_PREDICATE_GUARD_RE.test(nameWords[1]))
+          SECTION_PREDICATE_GUARD_RE.test(nameWords[1]) ||
+          SECTION_DEFECT_WORD_RE.test(nameWords[1]) ||
+          (/^[А-ЯЁ]/.test(nameWords[0]) && /^[а-яё]/.test(nameWords[1])))
       ) {
         rawName = nameWords[0];
         tail = `${nameWords[1]} ${tail}`.trim();
@@ -482,24 +525,37 @@ function extractLeadingObject(text: string): ExtractedObject {
 
   // Pattern 1: ИССО artificial structures at start (higher priority than bare km/PK!)
   const issoRe =
-    /^(?:на\s+)?((?:пешеходн(?:ый|ом|ого)\s+мост[ауе]?|водопропускн(?:ая|ой|ую)\s+труб[аеу]|подпорн(?:ая|ой|ую)\s+стен(?:к[аеу]|а|е|у)|мост[ауе]?|путепровод[ауе]?|тоннел[ьея]|труб[аеу]|переезд[ауе]?)(?:\s+(?:на\s+)?(?:\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?|№\s*\d+|через\s+[а-яёa-z0-9-]+(?:\s+[а-яёa-z0-9-]+)?)))(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:(?:на|по)\s+)?((?:пешеходн(?:ый|ом|ого|ому)\s+мост[ауе]?|водопропускн(?:ая|ой|ую)\s+труб[аеу]|подпорн(?:ая|ой|ую)\s+стен(?:к[аеу]|а|е|у)|мост[ауе]?|путепровод[ауе]?|тоннел[ьеяю]|труб[аеу]|переезд[ауе]?)(?:\s+(?:на\s+)?(?:\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?|№\s*\d+|через\s+(?:(?:реку|р\.|ручей|овраг|канал|дорогу|автодорогу|трассу|шоссе|улицу|путь|пути)\s+[а-яёa-z0-9-]+|[а-яёa-z0-9-]+))))(?:[\s.,:;—-]+(.*))?$/i;
   const mIsso = trimmed.match(issoRe);
   if (mIsso) {
-    const cleanIsso = mIsso[1]
-      .replace(/^пешеходн(?:ом|ого)\s+мост[ауе]?/i, 'Пешеходный мост')
+    let rawIsso = mIsso[1];
+    let issoTail = (mIsso[2] || '').trim();
+    // If "через <Word1>" is followed by a capitalized 2nd proper noun (e.g. "через Белую Калитву"), include it!
+    const nextCapMatch = issoTail.match(/^([А-ЯЁ][а-яё-]+)(?:[\s.,:;—-]+(.*))?$/);
+    if (
+      /через\s+/i.test(rawIsso) &&
+      nextCapMatch &&
+      !SECTION_DEFECT_WORD_RE.test(nextCapMatch[1]) &&
+      !SECTION_PREDICATE_GUARD_RE.test(nextCapMatch[1])
+    ) {
+      rawIsso = `${rawIsso} ${nextCapMatch[1]}`;
+      issoTail = (nextCapMatch[2] || '').trim();
+    }
+    const cleanIsso = rawIsso
+      .replace(/^пешеходн(?:ом|ого|ому)\s+мост[ауе]?/i, 'Пешеходный мост')
       .replace(/^подпорн(?:ой|ую)\s+стен(?:к[аеу]|е|у)/i, 'Подпорная стенка')
       .replace(/^мост[ауе](?=$|[^а-яё])/i, 'Мост')
       .replace(/^путепровод[ауе](?=$|[^а-яё])/i, 'Путепровод')
       .replace(/^водопропускн(?:ой|ую)\s+труб[еу]/i, 'Водопропускная труба')
       .replace(/^труб[еу](?=$|[^а-яё])/i, 'Труба')
       .replace(/^переезд[ауе](?=$|[^а-яё])/i, 'Переезд')
-      .replace(/^тоннел[ея](?=$|[^а-яё])/i, 'Тоннель')
+      .replace(/^тоннел[еяю](?=$|[^а-яё])/i, 'Тоннель')
       .replace(/\s+на\s+(\d+\s*км)/i, ' $1');
     return {
       objectName: formatObjectName(cleanIsso),
       objectType: 'isso',
       isSection: false,
-      remarkText: polishRemarkText(mIsso[2] || ''),
+      remarkText: polishRemarkText(issoTail),
     };
   }
 
@@ -552,17 +608,23 @@ function extractLeadingObject(text: string): ExtractedObject {
 
   // Pattern 4: Track + optional coordinates ("По 2-му главному пути 124 км ПК5 ...", "По 3-му пути", "На 5-м пути", "Путь 3")
   const trackRe =
-    /^(?:(?:по|на)\s+)?((?:пут[иь]\s*(?:№|номер)?\s*\d+|\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\s+(?:главн(?:ый|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|боков(?:ой|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))?\s*пут[ьи]|(?:главн(?:ый|ому|ом)|ч[её]тн(?:ый|ому|ом)|неч[её]тн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом))\s+пут[ьи](?:\s*(?:№|номер)?\s*\d+)?))(?:\s+(?:на\s+)?(\d+\s*км(?:\s*,?\s*ПК\d+(?:-\d+)?)?))?(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:(?:по|на)\s+)?((?:пут[иь]\s*(?:№|номер)?\s*\d+|\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем|го))?\s+(?:главн(?:ый|ому|ом|ого)|при[её]мо-отправочн(?:ый|ому|ом|ого)|боков(?:ой|ому|ом|ого)|подъездн(?:ой|ому|ом|ого)|станционн(?:ый|ому|ом|ого))?\s*пут[ьи]|(?:главн(?:ый|ому|ом)|ч[её]тн(?:ый|ому|ом)|неч[её]тн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))\s+пут[ьи](?:\s*(?:№|номер)?\s*\d+)?))(?:\s+(?:на\s+)?(\d+\s*км(?:\s*,?\s*ПК\d+(?:-\d+)?)?))?(?:[\s.,:;—-]+(.*))?$/i;
   const mTrack = trimmed.match(trackRe);
   if (mTrack) {
     const rawTrackPart = mTrack[1];
     const coordPart = (mTrack[2] || '').replace(/,\s*/, ' ').trim();
     const restPart = (mTrack[3] || '').trim();
 
-    // Guard: "Главный путь требует выправки" (no preposition, no number, predicate right after)
+    // Guard: "Главный путь требует выправки" OR bare plural count "2 пути требуют выправки"
     const hasPreposition = /^(?:по|на)\s+/i.test(trimmed);
     const hasNumber = /\d/.test(rawTrackPart);
-    if (!hasPreposition && !hasNumber && !coordPart && TRACK_PREDICATE_GUARD_RE.test(restPart)) {
+    const isBarePluralCount = !hasPreposition && /^\d+\s+пути$/i.test(rawTrackPart.trim());
+    if (
+      !hasPreposition &&
+      !coordPart &&
+      (!hasNumber || isBarePluralCount) &&
+      TRACK_PREDICATE_GUARD_RE.test(restPart)
+    ) {
       return {
         objectName: null,
         objectType: 'general',
@@ -618,7 +680,7 @@ function extractLeadingObject(text: string): ExtractedObject {
 
 // Verbs/actions right before "на стрелочном переводе N" / "по пути N" that mean it's part of the defect, NOT a new section
 const DEFECT_ACTION_BEFORE_OBJ_RE =
-  /(?:перешит[а-яё]*|выправ[а-яё]*|подбит[а-яё]*|рихт[а-яё]*|замен[а-яё]*|установ[а-яё]*|закреп[а-яё]*|провер[а-яё]*|очист[а-яё]*|выруб[а-яё]*|выдано|предупреждени[а-яё]*|ограничени[а-яё]*|закрыти[а-яё]*|движени[а-яё]*|излом|разрыв|наплыв|путь|рельс[а-яё]*|шпал[а-яё]*)\s*$/i;
+  /(?:перешит[а-яё]*|выправ[а-яё]*|подбит[а-яё]*|рихт[а-яё]*|замен[а-яё]*|установ[а-яё]*|закреп[а-яё]*|провер[а-яё]*|очист[а-яё]*|выруб[а-яё]*|выдано|предупреждени[а-яё]*|ограничени[а-яё]*|скорост[а-яё]*|км\/ч|закрыти[а-яё]*|движени[а-яё]*|излом|разрыв|наплыв|путь|рельс[а-яё]*|шпал[а-яё]*)\s*$/i;
 
 /**
  * Clean 4-stage dictation pipeline:
@@ -646,9 +708,9 @@ export function parseDictationToSegments(
     .replace(/(^|[^а-яё])стрелочн(?:ая|ой|ую)\s+перевод(?=$|[^а-яё])/gi, '$1стрелочный перевод');
 
   // Stage 3: Segmentation on already-normalized text
-  // 3a. Explicit object commands
+  // 3a. Explicit object commands (allow punctuation like "Новый объект: Стрелка 4", guard bare "объект закрыт")
   marked = marked.replace(
-    /(^|[.!?,;:\s]+)(?:новый\s+объект|объект|новое\s+место)\s+/gi,
+    /(^|[.!?,;:\s]+)(?:новый\s+объект|новое\s+место|объект(?!\s+(?:закрыт|открыт|проверен|осмотрен|сдан|требует)))[\s.,:;—–-]+/gi,
     '\n@@OBJECT@@'
   );
 
@@ -660,15 +722,15 @@ export function parseDictationToSegments(
   );
   marked = marked.replace(
     new RegExp(
-      `${boundaryPattern}((?:на\\s+|по\\s+)?(?:(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[ае]|сп|мост[ауе]?|путепровод[ауе]?|водопропускн(?:ая|ой)\\s+труб[аеу]|труб[аеу]|переезд[ауе]?|пут[иь])\\s*(?:№|номер|\\d+\\s*км|\\d+)|\\d+[а-яёa-z]?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[аеу])|\\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\\s+)?пут[ьи]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?|ПК\\d+(?:-\\d+)?))`,
+      `${boundaryPattern}((?:на\\s+|по\\s+)?(?:(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[ае]|сп|пешеходн(?:ый|ом|ого|ому)\\s+мост[ауе]?|подпорн(?:ая|ой|ую)\\s+стен(?:к[аеу]|а|е|у)|мост[ауе]?|путепровод[ауе]?|тоннел[ьеяю]|водопропускн(?:ая|ой)\\s+труб[аеу]|труб[аеу]|переезд[ауе]?|пут[иь])\\s*(?:№|номер|\\d+\\s*км|\\d+)|съезд[ае]?\\s+\\d+\\/\\d+|интервал[ае]?\\s+(?:стрелочных\\s+переводов\\s+|сп\\s*№?\\s*)?\\d+\\s*[-–—\\/]\\s*\\d+|\\d+[а-яёa-z]?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[аеу])|\\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\\s+)?пут[ьи]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?|ПК\\d+(?:-\\d+)?))`,
       'gi'
     ),
     '\n$1'
   );
 
-  // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb
+  // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb AND NOT trailing empty
   marked = marked.replace(
-    /(\s+)((?:на|по)\s+(?:стрелочн[а-яё]{2,3}\s+переводе\s*(?:№|номер)?\s*\d+|\d+[а-яёa-z]?(?:-(?:й|ой|ей|м|ом|ем))?\s+(?:стрелк[ае]|стрелочном\s+переводе)|пути\s*(?:№|номер)\s*\d+|\d+(?:-?(?:му|ему|м|ом|ем))\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\s+)?пути))/gi,
+    /(\s+)((?:на|по)\s+(?:стрелочн[а-яё]{2,3}\s+переводе\s*(?:№|номер)?\s*\d+|\d+[а-яёa-z]?(?:-(?:й|ой|ей|м|ом|ем))?\s+(?:стрелк[ае]|стрелочном\s+переводе)|пути\s*(?:№|номер)\s*\d+|\d+(?:-?(?:му|ему|м|ом|ем))\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\s+)?пути))(?!\s*(?:$|[.!?]))/gi,
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 45), offset).trim();
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
@@ -684,11 +746,14 @@ export function parseDictationToSegments(
     '\n@@REMARK@@'
   );
   marked = marked.replace(
-    /(^|[.!?,;:\s]+)(далее|дальше)(?!\s+(?:по\s+(?:пути(?!\s*(?:№|номер|\d))|перегону|участку|тексту|списку|направлению)|от(?=$|\s)|чем(?=$|\s)|не(?=$|\s)|продолжа))(?=$|[.,:;—\s])/gi,
+    /(^|[.!?,;:\s]+)(?:(?:и|а)\s+)?(далее|дальше)(?!\s+(?:по\s+(?:пути(?!\s*(?:№|номер|\d))|перегону|участку|тексту|списку|направлению)|от(?=$|\s)|чем(?=$|\s)|не(?=$|\s)|продолжа))(?=$|[.,:;—\s])/gi,
     (match, sep: string, _word: string, offset: number, full: string) => {
-      // Never split "и так далее" / "так далее" / "чуть дальше" / "не дальше"
-      const leftContext = full.slice(Math.max(0, offset - 20), offset + sep.length).trim();
-      if (/(?:^|[\s,])(?:и\s+так|так|чуть|немного|ещ[её]|не)$/i.test(leftContext)) {
+      // Never split "и так далее" / "так далее" / "чуть дальше" / "не дальше" / "на 10 м дальше"
+      const leftContext = full.slice(Math.max(0, offset - 25), offset + sep.length).trim();
+      if (
+        /(?:^|[\s,])(?:и\s+так|так|чуть|немного|ещ[её]|не)$/i.test(leftContext) ||
+        /\d+\s*(?:м|метров|метра|шпал|шпалы|шагов|см|км)$/i.test(leftContext)
+      ) {
         return match;
       }
       return '\n@@REMARK@@';
@@ -709,7 +774,10 @@ export function parseDictationToSegments(
   const results: ParsedSegment[] = [];
 
   const pushExtracted = (bodyText: string, isExplicitObject: boolean) => {
-    const cleanBody = bodyText.replace(/@@(?:OBJECT|REMARK)@@/g, '').trim();
+    const cleanBody = bodyText
+      .replace(/@@(?:OBJECT|REMARK)@@/g, '')
+      .replace(/^[\s.,:;—–-]+/, '')
+      .trim();
     if (!cleanBody) return;
     const extracted = extractLeadingObject(cleanBody);
 
@@ -923,8 +991,10 @@ export function formatGroupsAsDocumentBody(groups: InspectionGroup[]): string {
       lines.push(`${group.objectName.trim()}:`);
     }
     for (const remark of group.remarks) {
+      const cleanText = remark.text.replace(/\s*\n+\s*/g, '; ').trim();
+      if (!cleanText) continue;
       index += 1;
-      lines.push(`${index}. ${remark.text}`);
+      lines.push(`${index}. ${cleanText}`);
     }
     lines.push('');
   }
@@ -968,9 +1038,18 @@ export function parseDocumentBodyToGroups(
   for (let i = 0; i < trimmedLines.length; i += 1) {
     const line = trimmedLines[i];
     if (!line) continue;
+    // Drop empty numbered placeholders like "1." or "2)" cleanly instead of saving literal "1."
+    if (/^\d+[.)]\s*$/.test(line)) continue;
     if (TRAILING_SUMMARY_LINE_RE.test(line)) {
-      if (/^-{3,}|^итого\s+выявлено/i.test(line)) {
+      if (/^итого\s+выявлено/i.test(line)) {
         break;
+      }
+      if (/^-{3,}$/.test(line)) {
+        // Only treat "---" as end-of-document divider if followed by "Итого выявлено" or end-of-text
+        const restNonEmpty = trimmedLines.slice(i + 1).find(Boolean) || '';
+        if (!restNonEmpty || /^итого\s+выявлено/i.test(restNonEmpty)) {
+          break;
+        }
       }
       continue;
     }
