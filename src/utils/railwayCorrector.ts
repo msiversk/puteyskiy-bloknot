@@ -116,6 +116,80 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     }
   );
 
+  // 2b. "в острие остряка/остряков/сердечника" (iPhone ASR: "в австрии остряка", "в острее остряка", "в острые остряка", "в острие стака")
+  out = out.replace(
+    /(^|[^а-яё])(?:в\s+(?:австрии|острее|острые|острове|острие)|во\s+стрие)\s+(?:(левого|правого)\s+)?(остряк[а-яё]{0,3}|астряк[а-яё]{0,3}|острик[а-яё]{0,3}|стак[а-яё]{0,2}|сердечник[а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, side: string | undefined, target: string) => {
+      const orig = full.slice(p1.length);
+      const tLow = target.toLowerCase();
+      let fixedTarget = target;
+      if (/^(?:стак|астряк|острик|остряк)/.test(tLow)) {
+        fixedTarget = tLow.endsWith('ов') ? 'остряков' : 'остряка';
+      } else if (tLow.startsWith('сердечник')) {
+        fixedTarget = 'сердечника';
+      }
+      const rep = side ? `в острие ${side} ${fixedTarget}` : `в острие ${fixedTarget}`;
+      applied.add('в острие остряка');
+      return `${p1}${preserveInitialCase(orig, rep)}`;
+    }
+  );
+
+  // 2c. "боковой/вертикальный износ" typos & ASR mishearings ("быковой износ", "вериткальный", "боковой снос")
+  out = out.replace(
+    /(^|[^а-яё])(быков|бокав)(ой|ого|ым|ом)(\s+(?:износ|подрез|пут|и\s+снос|снос))/gi,
+    (_m, p1: string, w: string, end: string, tail: string) => {
+      applied.add('боковой износ');
+      return `${p1}${preserveInitialCase(w, `боков${end}`)}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(вериткальн)([а-яё]{2,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('вертикальный');
+      return `${p1}${preserveInitialCase(w, `вертикальн${end}`)}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(боков[а-яё]{2,3}|вертикальн[а-яё]{2,3})\s+(?:и\s+)?снос([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, adj: string, end: string) => {
+      applied.add('износ');
+      return `${p1}${adj} износ${end}`;
+    }
+  );
+
+  // 2d. Field jargon "в левой/правой раме" / "левой/правой рамы" -> official PCh "левого/правого рамного рельса" / "по левому/правому рамному рельсу"
+  //     Also catches ASR mishearings ("в левой драме", "в правой ране")
+  out = out.replace(
+    /(^|[^а-яё])((?:(?:боков[а-яё]*|вертикальн[а-яё]*|горизонтальн[а-яё]*)\s+)?(?:износ[а-яё]*|накат[а-яё]*|выкрашивани[а-яё]*|подрез[а-яё]*|отслоени[а-яё]*|наплыв[а-яё]*|трещин[а-яё]*|седловин[а-яё]*|просадк[а-яё]*|стык[а-яё]*|угон[а-яё]*)(?:\s+(?:в\s+острие\s+(?:остряк[а-яё]*|сердечник[а-яё]*)|в\s+стык[еа]))?\s+)(?:(?:в|по|на)\s+)?(лев|прав)(?:ой|ую)\s+(?:рам[еыу]|драм[еыу]|ран[еыу])(?=$|[^а-яё])/gi,
+    (_m, p1: string, defectPrefix: string, sideStem: string) => {
+      const side = sideStem.toLowerCase() === 'лев' ? 'левого' : 'правого';
+      applied.add(`${side} рамного рельса`);
+      return `${p1}${defectPrefix}${side} рамного рельса`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(?:(?:в|по|на)\s+)(лев|прав)ой\s+(?:раме|драме|ране)(?=$|[^а-яё])/gi,
+    (full, p1: string, sideStem: string) => {
+      const orig = full.slice(p1.length);
+      // Guard "драме/ране" unless track/switch context is present in utterance
+      if (/(?:драме|ране)/i.test(orig) && !/(стрелк|сп(?=$|[^а-яё])|износ|просадк|остряк|стык|рельс|уширен|перекос|накат|наплыв|крестовин|пшв?|путь|пути)/i.test(out)) {
+        return full;
+      }
+      const side = sideStem.toLowerCase() === 'лев' ? 'левому' : 'правому';
+      applied.add(`по ${side} рамному рельсу`);
+      return `${p1}${preserveInitialCase(orig, `по ${side} рамному рельсу`)}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(лев|прав)ой\s+рамы(?=$|[^а-яё])/gi,
+    (full, p1: string, sideStem: string) => {
+      const orig = full.slice(p1.length);
+      const side = sideStem.toLowerCase() === 'лев' ? 'левого' : 'правого';
+      applied.add(`${side} рамного рельса`);
+      return `${p1}${preserveInitialCase(orig, `${side} рамного рельса`)}`;
+    }
+  );
+
   // 3. Рамный рельс (all cases + Whisper "реальс*" / "равн*" / "ранн*")
   out = out.replace(
     /(^|[^а-яё])(равн|ранн|рамн)(ый|ого|ому|ым|ом|ые|ых|ыми)\s+реа?ль?с([а-яё]{0,3})(?=$|[^а-яё])/gi,
@@ -220,6 +294,10 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     [/(^|[^а-яё])(кастыл)([а-яё]{1,4})(?=$|[^а-яё])/gi, 'костыл', 'костыль'],
     [/(^|[^а-яё])(шаблом)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'шаблон', 'шаблон'],
     [/(^|[^а-яё])(астрожк|осторожк|острижк|остружк)([а-яё]{1,2})(?=$|[^а-яё])/gi, 'острожк', 'острожка'],
+    [/(^|[^а-яё])(выкрашеван|выкрошиван)([а-яё]{1,3})(?=$|[^а-яё])/gi, 'выкрашиван', 'выкрашивание'],
+    [/(^|[^а-яё])(вкладиш)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'вкладыш', 'вкладыш'],
+    [/(^|[^а-яё])(заусениц)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'заусенц', 'заусенцы'],
+    [/(^|[^а-яё])(пандрок|пантрол)([а-яё]{0,2})(?=$|[^а-яё])/gi, 'Пандрол', 'Пандрол'],
   ];
 
   for (const [re, canonStem, tag] of stemRules) {
@@ -337,6 +415,94 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     (_m, p1: string, anchor: string, w: string, end: string) => {
       applied.add('усовик');
       return `${p1}${anchor}${preserveInitialCase(w, `усовик${end}`)}`;
+    }
+  );
+
+  // Additional PCh / ПТЭ / ПУ-28 / ПУ-29 multi-word folk ASR mishearings
+  // "из остык" / "и за стык" / "и застык" -> "изостык"
+  out = out.replace(
+    /(^|[^а-яё])(?:из\s+остык|и\s+за\s+стык|и\s+застык)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('изостык');
+      return `${p1}${preserveInitialCase(orig, `изостык${end}`)}`;
+    }
+  );
+  // "без стыковой" / "без тыковой" -> "бесстыковой"
+  out = out.replace(
+    /(^|[^а-яё])без\s+(?:стыков|тыков)([а-яё]{2,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('бесстыковой');
+      return `${p1}${preserveInitialCase(orig, `бесстыков${end}`)}`;
+    }
+  );
+  // "двух ветковая шайба" -> "двухвитковая шайба", "резино кордовые" -> "резинокордовые"
+  out = out.replace(
+    /(^|[^а-яё])двух\s+ветков([а-яё]{2,3})(\s+шайб[а-яё]*)/gi,
+    (full, p1: string, end: string, tail: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('двухвитковая шайба');
+      return `${p1}${preserveInitialCase(orig, `двухвитков${end}`)}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])резино\s+кордов([а-яё]{2,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('резинокордовые');
+      return `${p1}${preserveInitialCase(orig, `резинокордов${end}`)}`;
+    }
+  );
+  // "противо шерстн*" / "противошерсн*" -> "противошёрстн*", "по шерстн*" / "пошерсн*" -> "пошёрстн*"
+  out = out.replace(
+    /(^|[^а-яё])противо\s?ш[её]рс[т]?н([а-яё]{2,3})(?=$|[^а-яё])/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('противошёрстный');
+      return `${p1}${preserveInitialCase(orig, `противошёрстн${end}`)}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])по\s?ш[её]рс[т]?н([а-яё]{2,3})(?=\s+(?:направлени|движени|стрелк))/gi,
+    (full, p1: string, end: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('пошёрстный');
+      return `${p1}${preserveInitialCase(orig, `пошёрстн${end}`)}`;
+    }
+  );
+  // "жалоба / жалобов" -> "жёлоб / желоба / желобов" ONLY in switch/crossing/cleaning context
+  if (/(крестовин|контррельс|переезд|стрелк|уширен|сужен|очист|загрязн|забит|ширин)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])жалоб(ов|ах|ам|ами|а|ы|у|е)(?=$|[^а-яё])/gi,
+      (full, p1: string, end: string, offset: number, str: string) => {
+        const orig = full.slice(p1.length);
+        const e = end.toLowerCase();
+        const left = str.slice(Math.max(0, offset - 20), offset);
+        const rep =
+          e === 'ы'
+            ? /(?:уширен|сужен|ширин)/i.test(left)
+              ? 'жёлоба'
+              : 'желоба'
+            : e === 'е'
+              ? 'жёлобе'
+              : e === 'у'
+                ? 'жёлобу'
+                : e === 'а'
+                  ? 'желоба'
+                  : `желоб${e}`;
+        applied.add('жёлоб');
+        return `${p1}${preserveInitialCase(orig, rep)}`;
+      }
+    );
+  }
+  // "огон остряка / пути / плети" -> "угон ..."
+  out = out.replace(
+    /(^|[^а-яё])огон(\s+(?:остряк|рамн|пути|плети|рельс))/gi,
+    (full, p1: string, tail: string) => {
+      const orig = full.slice(p1.length);
+      applied.add('угон');
+      return `${p1}${preserveInitialCase(orig, 'угон')}${tail}`;
     }
   );
 
@@ -477,6 +643,11 @@ const CANONICAL_DOMAIN_WORDS: Array<{ word: string; tag: string }> = [
   { word: 'междупутье', tag: 'междупутье' },
   { word: 'порубочные', tag: 'порубочные' },
   { word: 'закрестовинная', tag: 'закрестовинная' },
+  { word: 'бесстыковой', tag: 'бесстыковой' },
+  { word: 'двухвитковая', tag: 'двухвитковая' },
+  { word: 'резинокордовые', tag: 'резинокордовые' },
+  { word: 'уравнительный', tag: 'уравнительный' },
+  { word: 'противошёрстный', tag: 'противошёрстный' },
   // ИССО & roadbed
   { word: 'путепровод', tag: 'путепровод' },
   { word: 'водопропускная', tag: 'водопропускная' },
@@ -1035,9 +1206,11 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
     }
   );
 
-  // Defect depth/width measurements without explicit "мм": "просадка 18", "износ остряка 6", "зазор 24"
+  // Defect depth/width/wear/gap measurements without explicit "мм":
+  // e.g. "просадка 18", "боковой износ левого рамного рельса 6", "вертикальный износ в острие правого остряка 5",
+  // "понижение остряка против рамного рельса 2,5", "отставание остряка от рамного рельса 4", "в сечении 50", "глубиной 4"
   out = out.replace(
-    /(^|[^а-яёa-z0-9])((?:просадк[а-яё]*|перекос[а-яё]*|уширени[а-яё]*|сужени[а-яё]*|зазор[а-яё]*|уровен[а-яё]*|отставани[а-яё]*|понижени[а-яё]*|шаг|износ[а-яё]*)(?:\s+(?:остряк[а-яё]*|рамного\s+рельс[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|накладк[а-яё]*|правого\s+рельс[а-яё]*|левого\s+рельс[а-яё]*|рельс[а-яё]*|по\s+пшв?|по\s+шаблону))?)\s+([+-]?\d+(?:[.,]\d+)?)(?!\s*(?:мм|см|м|км|шт|шпал|болт|брус|наклад|рельс|п\.м\.|%|°|\/))(?=$|[^а-яёa-z0-9])/gi,
+    /(^|[^а-яёa-z0-9])((?:просадк[а-яё]*|перекос[а-яё]*|уширени[а-яё]*|сужени[а-яё]*|зазор[а-яё]*|уровен[а-яё]*|отставани[а-яё]*|понижени[а-яё]*|шаг|износ[а-яё]*|просвет[а-яё]*|ступен[а-яё]*|угон[а-яё]*|глубин[а-яё]*|длин[а-яё]*|в\s+сечени[ия])(?:\s+(?:в\s+острие|в\s+корне|в\s+горле|в\s+хвосте|по|от|против|до|левого|правого|левому|правому|рамного|рамному|остряк[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|крестовин[а-яё]*|контррельс[а-яё]*|накладк[а-яё]*|рельс[а-яё]*|ж[её]лоб[а-яё]*|пшв?|шаблону)){0,5})\s+([+-]?\d+(?:[.,]\d+)?)(?!\s*(?:мм|см|м(?=$|[^а-яё])|км|шт|шпал|болт|брус|наклад|рельс|п\.м\.|%|°|\/))(?=$|[^а-яёa-z0-9])/gi,
     (_, p1: string, kw: string, val: string) => {
       applied.add(`${val} мм`);
       return `${p1}${kw} ${val} мм`;

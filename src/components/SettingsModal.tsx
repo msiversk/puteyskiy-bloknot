@@ -514,7 +514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </li>
                       <li>
                         Нажмите <strong>«Добавить»</strong> — на экране появится иконка{' '}
-                        <strong>«ПШ-Блокнот»</strong>.
+                        <strong>«Путевой Блокнот»</strong>.
                       </li>
                     </ol>
 

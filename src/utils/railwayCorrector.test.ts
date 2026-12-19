@@ -183,4 +183,45 @@ describe('applyRailwayCorrection', () => {
       applyRailwayCorrection('на четвёртой стрелке, на втором стрелочном переводе, по третьему пути', DEFAULT_RAILWAY_RULES).text
     ).toBe('На 4-й стрелке, на 2-м стрелочном переводе, по 3-му пути');
   });
+
+  it('repairs v2.6 switch tip, lateral/vertical wear, left/right frame rail (Variant A), and ПТЭ/ПУ-29 phrases with auto мм', () => {
+    expect(
+      applyRailwayCorrection('боковой снос в острие стака 6, вериткальный износ в левой раме 8', DEFAULT_RAILWAY_RULES).text
+    ).toBe('Боковой износ в острие остряка 6 мм, вертикальный износ левого рамного рельса 8 мм');
+
+    expect(
+      applyRailwayCorrection('в австрии остряков быковой износ правой рамы 5', DEFAULT_RAILWAY_RULES).text
+    ).toBe('В острие остряков боковой износ правого рамного рельса 5 мм');
+
+    expect(
+      applyRailwayCorrection('в правой раме просадка 12, в левой драме накат', DEFAULT_RAILWAY_RULES).text
+    ).toBe('По правому рамному рельсу просадка 12 мм, по левому рамному рельсу накат');
+
+    expect(
+      applyRailwayCorrection(
+        'понижение остряка против равного рельса в сечении 50 2,5, отставание остряка от рамного рельса 4',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Понижение остряка против рамного рельса в сечении 50 мм 2,5, отставание остряка от рамного рельса 4 мм'
+    );
+
+    expect(
+      applyRailwayCorrection(
+        'выкрашевание остряка в противо шерстном направлении глубиной 4 длиной 250, очистить жалобы в крестовине',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Выкрашивание остряка в противошёрстном направлении глубиной 4 мм длиной 250 мм, очистить желоба в крестовине'
+    );
+
+    expect(
+      applyRailwayCorrection(
+        'из остык на без стыковом пути, заменить двух ветковую шайбу и вкладиш, резино кордовые плиты',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Изостык на бесстыковом пути, заменить двухвитковую шайбу и вкладыш, резинокордовые плиты'
+    );
+  });
 });

@@ -760,45 +760,56 @@ button {
   flex-wrap: wrap;
 }
 
-/* ---------- UNIFIED DOCUMENT SHEET (INSIDE INSPECTION) ---------- */
+/* ---------- GROUPED OBJECT BLOCKS (INSIDE INSPECTION) ---------- */
 .doc-sheet {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
 }
 
 .doc-sheet.is-recording {
-  border-color: var(--accent);
+  gap: 8px;
 }
 
 .doc-sheet-header {
-  padding: 16px 16px 13px;
-  border-bottom: 2px solid var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 15px 11px;
+  box-shadow: var(--shadow-sm);
 }
 
 .doc-sections {
   display: flex;
   flex-direction: column;
+  gap: 10px;
 }
 
 .doc-section {
-  border-bottom: 1px solid var(--border);
-  transition: background 0.15s ease;
-}
-
-.doc-section:last-child {
-  border-bottom: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--accent);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .doc-section.highlighted {
   background: var(--highlight-bg);
+  border-color: var(--highlight-border);
+  border-left-color: var(--highlight-border);
 }
 
 .doc-section.focus-active {
-  background: rgba(234, 88, 12, 0.04);
-  box-shadow: inset 3px 0 0 var(--accent);
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .doc-section.focus-previous {
@@ -810,22 +821,24 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px 6px 14px;
-  border-left: 3px solid var(--accent);
+  padding: 9px 10px 8px 12px;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border);
   user-select: none;
 }
 
 .doc-section.highlighted .doc-section-header {
-  border-left-color: var(--highlight-border);
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom-color: rgba(245, 158, 11, 0.25);
 }
 
 .doc-sheet-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px 12px;
-  border-top: 1px dashed var(--border);
-  background: var(--surface-elevated);
+  padding: 2px 0 4px;
+  background: transparent;
+  border-top: none;
 }
 
 .doc-inline-btn {
@@ -2039,7 +2052,7 @@ button {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(84px + var(--safe-bottom));
+  bottom: calc(114px + var(--safe-bottom));
   transform: translateX(-50%);
   background: #0f172a;
   color: #f8fafc;
@@ -2493,19 +2506,17 @@ button {
   }
 
   .editor-scroll {
-    padding: 0 0 12px;
-    gap: 8px;
-    background: var(--surface);
+    padding: 10px 10px 14px;
+    gap: 10px;
+    background: var(--bg);
   }
 
   .doc-sheet {
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
+    gap: 10px;
   }
 
   .doc-sheet-header {
-    padding: 10px 12px 8px;
+    padding: 11px 13px 9px;
   }
 
   .doc-sheet-header .editor-title-input {
@@ -2513,14 +2524,16 @@ button {
     font-size: 20px;
   }
 
+  .doc-sections {
+    gap: 10px;
+  }
+
   .doc-section-header {
-    padding: 7px 10px 6px 11px;
-    background: var(--surface-elevated);
-    border-bottom: 1px solid var(--border);
+    padding: 8px 9px 7px 11px;
   }
 
   .remark-row {
-    padding: 7px 10px;
+    padding: 8px 11px;
   }
 
   .remark-row-main {

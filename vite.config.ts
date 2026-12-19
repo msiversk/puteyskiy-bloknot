@@ -29,8 +29,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: [],
       manifest: {
-        name: 'Путейский Блокнот',
-        short_name: 'ПШ-Блокнот',
+        name: 'Путевой Блокнот',
+        short_name: 'Путевой Блокнот',
         description:
           'Простой блокнот с живым голосовым вводом и путейским автоисправлением для осмотров пути и ИССО',
         lang: 'ru',

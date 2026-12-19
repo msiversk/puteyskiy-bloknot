@@ -306,7 +306,7 @@ export const App: React.FC = () => {
     );
     const blob = new Blob([payload], { type: 'application/json' });
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const filename = `puteyskiy-bloknot-backup-${dateStamp}.json`;
+    const filename = `putevoy-bloknot-backup-${dateStamp}.json`;
 
     const res = await shareOrDownloadFile(blob, filename, 'application/json');
     if (res.status === 'cancelled') return;
@@ -414,7 +414,7 @@ export const App: React.FC = () => {
       {/* LEFT SIDEBAR: CLEAN TELEGRAM-STYLE INSPECTIONS LIST */}
       <aside className="sidebar">
         <header className="topbar tg-topbar">
-          <div className="tg-brand-title">Путейский Блокнот</div>
+          <div className="tg-brand-title">Путевой Блокнот</div>
 
           <button
             className="icon-btn tg-settings-btn"
