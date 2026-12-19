@@ -4,6 +4,7 @@ import { formatDefaultDateTitle, InspectionGroup, NoteItem } from '../storage/db
 import {
   computeNoteSummary,
   formatGroupsAsDocumentBody,
+  formatObjectBreakdownLine,
   parseDocumentBodyToGroups,
 } from '../utils/inspectionParser';
 
@@ -31,6 +32,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     [draftBody, note.groups]
   );
   const liveSummary = useMemo(() => computeNoteSummary(liveGroups), [liveGroups]);
+  const liveBreakdown = useMemo(() => formatObjectBreakdownLine(liveSummary), [liveSummary]);
 
   const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
     day: '2-digit',
@@ -95,6 +97,11 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             <div className="doc-modal-summary-line">
               Итого выявлено замечаний: <strong>{liveSummary.totalRemarks}</strong>
             </div>
+            {liveBreakdown && (
+              <div className="doc-modal-summary-line" style={{ fontSize: 12.5 }}>
+                {liveBreakdown}
+              </div>
+            )}
             {liveSummary.restrictionsCount > 0 && (
               <div className="doc-modal-summary-line restriction">
                 • с ограничением скорости / ОДР: <strong>{liveSummary.restrictionsCount}</strong>

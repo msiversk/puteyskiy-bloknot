@@ -15,8 +15,10 @@ import {
   generateId,
   getAllNotes,
   getNoteDisplayTitle,
+  loadAutoBackupSnapshot,
   loadSettings,
   NoteItem,
+  saveAutoBackupSnapshot,
   saveNote,
   saveNotesBatch,
   saveSettings,
@@ -26,6 +28,7 @@ import {
   getNotePreviewText,
   parseDictationToSegments,
 } from './utils/inspectionParser';
+import { shareOrDownloadFile } from './utils/exportNote';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
 import { NoteListItem } from './components/NoteListItem';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
@@ -56,9 +59,20 @@ export const App: React.FC = () => {
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 860px)').matches : false
   );
+  const [showIosBrowserHint, setShowIosBrowserHint] = useState(() => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const isStandalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+    const dismissed = window.localStorage?.getItem('pb_ios_hint_dismissed') === '1';
+    return isIos && !isStandalone && !dismissed;
+  });
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const notesRef = useRef<NoteItem[]>([]);
+  notesRef.current = notes;
   const pendingSavesRef = useRef<Map<string, NoteItem>>(new Map());
   const saveTimerRef = useRef<number | null>(null);
 
@@ -70,9 +84,15 @@ export const App: React.FC = () => {
     const items = Array.from(pendingSavesRef.current.values());
     if (items.length === 0) return;
     pendingSavesRef.current.clear();
-    saveNotesBatch(items).catch(() => {
-      items.forEach((n) => saveNote(n).catch(() => {}));
-    });
+    saveNotesBatch(items)
+      .then(() => {
+        if (notesRef.current.length > 0) {
+          void saveAutoBackupSnapshot(notesRef.current);
+        }
+      })
+      .catch(() => {
+        items.forEach((n) => saveNote(n).catch(() => {}));
+      });
   }, []);
 
   const scheduleNoteSave = useCallback(
@@ -112,10 +132,22 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [loadedNotes, loadedSettings] = await Promise.all([
+      const [rawLoadedNotes, loadedSettings] = await Promise.all([
         getAllNotes(),
         loadSettings(),
       ]);
+
+      if (!mounted) return;
+
+      let loadedNotes = rawLoadedNotes;
+      // Automatic recovery from internal snapshot if main notes store was emptied unexpectedly
+      if (loadedNotes.length === 0) {
+        const snapshot = await loadAutoBackupSnapshot();
+        if (snapshot && snapshot.notes.length > 0) {
+          await saveNotesBatch(snapshot.notes);
+          loadedNotes = await getAllNotes();
+        }
+      }
 
       if (!mounted) return;
 
@@ -261,7 +293,7 @@ export const App: React.FC = () => {
     await saveSettings(next);
   };
 
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     flushPendingSaves();
     const payload = JSON.stringify(
       {
@@ -273,14 +305,19 @@ export const App: React.FC = () => {
       2
     );
     const blob = new Blob([payload], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const dateStamp = new Date().toISOString().slice(0, 10);
-    a.download = `puteyskiy-bloknot-backup-${dateStamp}.json`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(`Сохранена копия: осмотров ${notes.length}`);
+    const filename = `puteyskiy-bloknot-backup-${dateStamp}.json`;
+
+    const res = await shareOrDownloadFile(blob, filename, 'application/json');
+    if (res.status === 'cancelled') return;
+
+    const now = Date.now();
+    await handleUpdateSettings({ lastBackupAt: now });
+    notify(
+      res.status === 'shared'
+        ? `Копия готова (${notes.length} осм.) — сохраните в «Файлы» или Telegram`
+        : `Сохранена копия: осмотров ${notes.length}`
+    );
   };
 
   const handleImportBackup = async (file: File) => {
@@ -342,6 +379,8 @@ export const App: React.FC = () => {
 
       const appended = appendSegmentsToGroups(activeNote.groups, segments, Date.now());
       handleUpdateNote(activeNote.id, { groups: appended.groups });
+      // Flush immediately after voice dictation so sudden mobile app swipe-close never loses spoken remarks
+      window.setTimeout(() => flushPendingSaves(), 0);
       setUndoSnapshot({ noteId: activeNote.id, previousGroups: prevGroupsCopy });
 
       const addedCount = appended.addedRemarkIds.length;
@@ -402,6 +441,35 @@ export const App: React.FC = () => {
             </button>
           )}
         </div>
+
+        {/* Gentle one-time iOS Safari hint (only when NOT running as installed Home Screen PWA) */}
+        {showIosBrowserHint && notes.length > 0 && (
+          <div className="ios-safari-hint">
+            <span
+              style={{ flex: 1, cursor: 'pointer' }}
+              onClick={() => setOpenModal('settings')}
+            >
+              Открыто в Safari: добавьте иконку на экран «Домой», чтобы iPhone не удалял осмотры
+              после 7 дней простоя.
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ height: 28, minWidth: 28, padding: 0 }}
+              onClick={() => {
+                setShowIosBrowserHint(false);
+                try {
+                  window.localStorage?.setItem('pb_ios_hint_dismissed', '1');
+                } catch {
+                  // ignore
+                }
+              }}
+              aria-label="Скрыть подсказку"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
 
         {/* Notes list */}
         <div

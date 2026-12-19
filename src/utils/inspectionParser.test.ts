@@ -6,6 +6,7 @@ import {
   computeNoteSummary,
   detectRemarkSeverity,
   formatGroupsAsDocumentBody,
+  formatObjectBreakdownLine,
   parseDictationToSegments,
   parseDocumentBodyToGroups,
 } from './inspectionParser';
@@ -42,7 +43,7 @@ describe('inspectionParser', () => {
     expect(groups[1].remarks[1].text).toBe('Выплеск в стыке Р65.');
 
     const summary = computeNoteSummary(groups);
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       totalRemarks: 4,
       restrictionsCount: 1,
       closuresCount: 1,
@@ -87,10 +88,11 @@ describe('inspectionParser', () => {
     expect(groups[0].remarks[2].text).toBe('2045 км поправить знак опасного места');
 
     expect(groups[1].objectName).toBe('Станция');
-    expect(groups[1].remarks).toHaveLength(1);
-    expect(groups[1].remarks[0].text).toContain('7 мм');
-    expect(groups[1].remarks[0].text).toContain('Закрытие');
-    expect(computeNoteSummary(groups)).toEqual({
+    expect(groups[2].objectName).toBe('Стрелочный перевод №5');
+    expect(groups[2].remarks).toHaveLength(1);
+    expect(groups[2].remarks[0].text).toContain('7 мм');
+    expect(groups[2].remarks[0].text).toContain('Закрытие');
+    expect(computeNoteSummary(groups)).toMatchObject({
       totalRemarks: 4,
       restrictionsCount: 0,
       closuresCount: 1,
@@ -211,10 +213,84 @@ describe('inspectionParser', () => {
     expect(parsed[1].remarks).toHaveLength(2);
     expect(parsed[1].remarks[0].id).toBe('r3');
     expect(parsed[1].remarks[1].text).toBe('Закрытие движения по 1 пути');
-    expect(computeNoteSummary(parsed)).toEqual({
+    expect(computeNoteSummary(parsed)).toMatchObject({
       totalRemarks: 4,
       restrictionsCount: 1,
       closuresCount: 1,
     });
+  });
+
+  it('v2.3 pipeline: strictly separates object headers from defect text, preserves haul chronology across ИССО, and prevents false closures', () => {
+    // 1. Mid-clause mention of switch ("Перешить путь на стрелочном переводе пять") must NOT split into empty group
+    const s1 = parseDictationToSegments('перешить путь на стрелочном переводе пять', DEFAULT_RAILWAY_RULES, true);
+    expect(s1).toHaveLength(1);
+    expect(s1[0].objectName).toBeNull();
+    expect(s1[0].remarkText).toBe('Перешить путь на стрелочном переводе 5');
+
+    // 2. "По боковому пути закрытие движения" inside switch stays inside that switch
+    const switchBase = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments('Стрелка 12, ослабление болтов', DEFAULT_RAILWAY_RULES, true),
+      1000
+    ).groups;
+    const afterSide = appendSegmentsToGroups(
+      switchBase,
+      parseDictationToSegments('по боковому пути закрытие движения, выплеск 4 шпал', DEFAULT_RAILWAY_RULES, true),
+      2000
+    ).groups;
+    expect(afterSide).toHaveLength(1);
+    expect(afterSide[0].objectName).toBe('Стрелочный перевод №12');
+    expect(afterSide[0].remarks).toHaveLength(2);
+    expect(afterSide[0].remarks[1].text).toBe('По боковому пути закрытие движения, выплеск 4 шпал');
+    expect(detectRemarkSeverity(afterSide[0].remarks[1].text)).toBe('closure');
+
+    // 3. Variant A chronology on Peregon: Перегон -> 2042 км -> Мост 2043 км (separate ИССО!) -> 2044 км (continuation Перегон!)
+    const haulRoute = appendSegmentsToGroups(
+      [],
+      [
+        ...parseDictationToSegments('Перегон Сиверская — Строганово. 2042 км пикет 8 пополнить плечо', DEFAULT_RAILWAY_RULES, true),
+        ...parseDictationToSegments('Мост 2043 км подмыв опоры, крышка шкафа не закрыта', DEFAULT_RAILWAY_RULES, true),
+        ...parseDictationToSegments('2044 км пикет 2 просадка 16', DEFAULT_RAILWAY_RULES, true),
+      ],
+      3000
+    ).groups;
+    expect(haulRoute.map((g) => g.objectName)).toEqual([
+      'Перегон Сиверская — Строганово',
+      'Мост 2043 км',
+      'Перегон Сиверская — Строганово',
+    ]);
+    expect(haulRoute[1].objectType).toBe('isso');
+    expect(detectRemarkSeverity(haulRoute[1].remarks[0].text)).toBe('normal'); // крышка шкафа не закрыта != closure!
+    expect(haulRoute[2].remarks[0].text).toBe('2044 км ПК2 просадка 16 мм');
+
+    // 4. Dative track header + coordinates + breakdown line
+    const dativeSegs = parseDictationToSegments(
+      'по второму главному пути 124 км пикет пять просадка 18, размыв земляного полотна',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(dativeSegs[0].objectName).toBe('2-й главный путь');
+    expect(dativeSegs[0].objectType).toBe('track');
+    expect(dativeSegs[0].remarkText).toBe('124 км ПК5 — просадка 18 мм, размыв земляного полотна');
+
+    // 5. Two-word station + composite "142 км ПК3 стрелка 4"
+    const stSegs = parseDictationToSegments(
+      'станция Белая Калитва на 142 км пикет 3 стрелка 4 износ остряка 6',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(stSegs[0].objectName).toBe('Станция Белая Калитва');
+    expect(stSegs[1].objectName).toBe('Стрелочный перевод №4 (142 км ПК3)');
+    expect(stSegs[1].remarkText).toBe('Износ остряка 6 мм');
+
+    // 6. Object breakdown line formatting
+    const summary = computeNoteSummary([...afterSide, ...haulRoute]);
+    expect(formatObjectBreakdownLine(summary)).toBe(
+      'По объектам: стрелочные переводы — 2, путь — 2, ИССО — 1'
+    );
+
+    // 7. Negated restriction/closure guards
+    expect(detectRemarkSeverity('Ограничение снято, без ограничения скорости')).toBe('normal');
+    expect(detectRemarkSeverity('Закрытый переезд, закрыть наряд')).toBe('normal');
   });
 });

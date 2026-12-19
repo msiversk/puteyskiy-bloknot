@@ -1,5 +1,14 @@
 export type RemarkSeverity = 'normal' | 'restriction' | 'closure';
 
+export type InspectionObjectType =
+  | 'station'
+  | 'haul'
+  | 'switch'
+  | 'track'
+  | 'isso'
+  | 'km'
+  | 'general';
+
 export interface InspectionRemark {
   id: string;
   text: string;
@@ -14,6 +23,8 @@ export interface InspectionGroup {
   id: string;
   /** Empty string for general remarks at the start of a note */
   objectName: string;
+  /** Internal object classification used under the hood for grouping & summary breakdown */
+  objectType?: InspectionObjectType;
   createdAt: number;
   /** Neutral user highlight for the whole block */
   highlighted?: boolean;
@@ -43,6 +54,8 @@ export interface AppSettings {
   vibrationEnabled: boolean;
   /** Keep phone screen awake during dictation only or throughout open inspection */
   keepScreenAwake: KeepScreenAwakeMode;
+  /** Timestamp of the last external backup export (optional) */
+  lastBackupAt?: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -245,6 +258,8 @@ export async function loadSettings(): Promise<AppSettings> {
       row.value.keepScreenAwake === 'editor' || row.value.keepScreenAwake === 'dictation'
         ? row.value.keepScreenAwake
         : DEFAULT_SETTINGS.keepScreenAwake,
+    lastBackupAt:
+      typeof row.value.lastBackupAt === 'number' ? row.value.lastBackupAt : undefined,
   };
 }
 
@@ -252,4 +267,37 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_SETTINGS, 'readwrite');
   await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'appSettings', value: settings }));
+}
+
+// ---------- AUTOMATIC INTERNAL SNAPSHOT BACKUP (INSIDE APP STORAGE) ----------
+
+export interface AutoBackupSnapshot {
+  savedAt: number;
+  notes: NoteItem[];
+}
+
+export async function saveAutoBackupSnapshot(notes: NoteItem[]): Promise<void> {
+  try {
+    const db = await openDB();
+    const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+    const snapshot: AutoBackupSnapshot = {
+      savedAt: Date.now(),
+      notes,
+    };
+    await txDone(tx.objectStore(STORE_SETTINGS).put({ key: 'autoBackupSnapshot', value: snapshot }));
+  } catch {
+    // Non-fatal internal snapshot failure
+  }
+}
+
+export async function loadAutoBackupSnapshot(): Promise<AutoBackupSnapshot | null> {
+  try {
+    const db = await openDB();
+    const tx = db.transaction(STORE_SETTINGS, 'readonly');
+    const row = await txDone(tx.objectStore(STORE_SETTINGS).get('autoBackupSnapshot'));
+    if (!row?.value || !Array.isArray(row.value.notes)) return null;
+    return row.value as AutoBackupSnapshot;
+  } catch {
+    return null;
+  }
 }

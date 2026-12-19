@@ -2874,3 +2874,18 @@ button {
   opacity: 0.42;
   cursor: not-allowed;
 }
+
+/* ---------- GENTLE iOS SAFARI BROWSER HINT ---------- */
+.ios-safari-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--accent-text);
+  font-weight: 600;
+  flex-shrink: 0;
+}

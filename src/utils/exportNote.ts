@@ -2,6 +2,7 @@ import { getNoteDisplayTitle, InspectionRemark, NoteItem } from '../storage/db';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
+  formatObjectBreakdownLine,
   formatTimeHM,
 } from './inspectionParser';
 
@@ -57,8 +58,12 @@ export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): s
   }
 
   const summary = computeNoteSummary(note.groups);
+  const breakdownLine = formatObjectBreakdownLine(summary);
   lines.push('---');
   lines.push(`Итого выявлено замечаний: ${summary.totalRemarks}`);
+  if (breakdownLine) {
+    lines.push(breakdownLine);
+  }
   if (summary.restrictionsCount > 0) {
     lines.push(`• с ограничением скорости / ОДР: ${summary.restrictionsCount}`);
   }
@@ -223,8 +228,15 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
   }
 
   const summary = computeNoteSummary(note.groups);
+  const breakdownLine = formatObjectBreakdownLine(summary);
+  const breakdownWrapped = breakdownLine
+    ? (doc.splitTextToSize(breakdownLine, maxWidth - 8) as string[])
+    : [];
   const summaryLines =
-    1 + (summary.restrictionsCount > 0 ? 1 : 0) + (summary.closuresCount > 0 ? 1 : 0);
+    1 +
+    breakdownWrapped.length +
+    (summary.restrictionsCount > 0 ? 1 : 0) +
+    (summary.closuresCount > 0 ? 1 : 0);
   const boxHeight = summaryLines * 6 + 9;
   ensureSpace(boxHeight + 4);
 
@@ -240,6 +252,14 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
   doc.setTextColor(15, 23, 42);
   doc.text(`Итого выявлено замечаний: ${summary.totalRemarks}`, marginX + 4, sy);
   sy += 6;
+
+  if (breakdownWrapped.length > 0) {
+    doc.setFont('Roboto', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(51, 65, 85);
+    doc.text(breakdownWrapped, marginX + 4, sy);
+    sy += breakdownWrapped.length * 6;
+  }
 
   if (summary.restrictionsCount > 0) {
     doc.setFont('Roboto', 'bold');
@@ -382,6 +402,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   }
 
   const summary = computeNoteSummary(note.groups);
+  const breakdownLine = formatObjectBreakdownLine(summary);
   children.push(
     new Paragraph({
       spacing: { before: 260, after: 80 },
@@ -399,6 +420,22 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
       ],
     })
   );
+
+  if (breakdownLine) {
+    children.push(
+      new Paragraph({
+        spacing: { after: 60 },
+        children: [
+          new TextRun({
+            text: breakdownLine,
+            size: 21,
+            color: '334155',
+            font: 'Arial',
+          }),
+        ],
+      })
+    );
+  }
 
   if (summary.restrictionsCount > 0) {
     children.push(

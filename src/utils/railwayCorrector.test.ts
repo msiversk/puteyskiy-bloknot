@@ -118,4 +118,22 @@ describe('applyRailwayCorrection', () => {
       ).text
     ).toBe('Закрепите лапки удержки в крестовине, заменить гровер и монорегулятор');
   });
+
+  it('fixes v2.3 audit bugs: выплеск (no double к), охранный брус, стрелочный привод ШЧ, dative numbers, folk ASR terms & мм units', () => {
+    expect(applyRailwayCorrection('выплеск на 4 шпалах, выплески в стыке', DEFAULT_RAILWAY_RULES).text).toBe(
+      'Выплеск на 4 шпалах, выплески в стыке'
+    );
+    expect(applyRailwayCorrection('размыв земляного полотна, охранные бруса на мосту', DEFAULT_RAILWAY_RULES).text).toBe(
+      'Размыв земляного полотна, охранный брус на мосту'
+    );
+    expect(applyRailwayCorrection('ослабление стрелочных приводов шч, записать в ду 46', DEFAULT_RAILWAY_RULES).text).toBe(
+      'Ослабление стрелочных приводов ШЧ, записать в ДУ-46'
+    );
+    expect(applyRailwayCorrection('по второму главному пути просадка 18, недостаток баланса, нарушение и пюре', DEFAULT_RAILWAY_RULES).text).toBe(
+      'По 2-му главному пути просадка 18 мм, недостаток балласта, нарушение эпюры'
+    );
+    expect(applyRailwayCorrection('промер 1472, условие или условик, австряк износ 6', DEFAULT_RAILWAY_RULES).text).toBe(
+      'Промер 1472 мм, условие или усовик, остряк износ 6 мм'
+    );
+  });
 });

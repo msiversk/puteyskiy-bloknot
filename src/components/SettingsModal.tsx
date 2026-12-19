@@ -432,9 +432,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 children: (
                   <div className="tg-acc-stack">
                     <div className="tg-acc-hint">
-                      Сохраните все свои осмотры в файл на телефон, чтобы не потерять записи при
-                      смене телефона или очистке памяти.
+                      Автоматическая внутренняя копия ведётся в памяти приложения. Нажмите
+                      «Сохранить копию», чтобы сохранить файл через меню телефона в отдельную папку
+                      в «Файлах», iCloud или себе в Telegram «Избранное».
                     </div>
+                    {settings.lastBackupAt && (
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        Последняя внешняя копия:{' '}
+                        {new Date(settings.lastBackupAt).toLocaleDateString('ru-RU', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       <button
                         type="button"
