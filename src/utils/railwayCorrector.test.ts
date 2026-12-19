@@ -159,4 +159,28 @@ describe('applyRailwayCorrection', () => {
       applyRailwayCorrection('износ накладки 4, трещина плиты, ослабление болтов опоры', DEFAULT_RAILWAY_RULES).text
     ).toBe('Износ накладки 4 мм, трещина плиты, ослабление болтов опоры');
   });
+
+  it('repairs v2.5 folk ASR mishearings ("стекло на рельса", "встык у равного рельса") and reverse ordinal turnouts/tracks', () => {
+    expect(
+      applyRailwayCorrection('стекло на рельса просадка 8', DEFAULT_RAILWAY_RULES).text
+    ).toBe('В стыке рамного рельса просадка 8 мм');
+
+    expect(
+      applyRailwayCorrection('встык у равного рельса просадка', DEFAULT_RAILWAY_RULES).text
+    ).toBe('В стыке рамного рельса просадка');
+
+    expect(
+      applyRailwayCorrection('в стекле рамного рельса выплеск', DEFAULT_RAILWAY_RULES).text
+    ).toBe('В стыке рамного рельса выплеск');
+
+    // Guard: unrelated "стекло" without "рельс" stays untouched
+    expect(
+      applyRailwayCorrection('разбито стекло светофора', DEFAULT_RAILWAY_RULES).text
+    ).toBe('Разбито стекло светофора');
+
+    // Reverse ordinal turnouts & tracks
+    expect(
+      applyRailwayCorrection('на четвёртой стрелке, на втором стрелочном переводе, по третьему пути', DEFAULT_RAILWAY_RULES).text
+    ).toBe('На 4-й стрелке, на 2-м стрелочном переводе, по 3-му пути');
+  });
 });

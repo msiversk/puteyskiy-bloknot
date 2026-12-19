@@ -1,7 +1,33 @@
+/**
+ * Internal pause marker inserted between speech chunks separated by a short pause (>= 3s).
+ * Never displayed to the user (stripped in UI emission), but allows the parser to
+ * 100% recognize a new object after a pause without inserting ugly periods mid-remark.
+ */
+export const PAUSE_BOUNDARY_MARKER = '\u241e';
+
+/** Short pause (~3s) marks a safe boundary if the inspector names a new object right after. */
+export const PAUSE_BOUNDARY_MS = 3000;
+
+/** Walking pause (~8.5s of silence with buffered text) auto-commits the finished phrase into the note. */
+export const AUTO_COMMIT_SILENCE_MS = 8500;
+
+/** Extended silence (2 minutes) auto-stops dictation with sound & vibration to save battery. */
+export const AUTO_STOP_SILENCE_MS = 120000;
+
 export interface LiveSpeechCallbacks {
   onLiveText: (confirmed: string, interim: string) => void;
   onError: (code: 'not-supported' | 'network' | 'not-allowed' | 'unknown', message: string) => void;
   onStoppedUnexpectedly?: () => void;
+  /** Fired automatically after a walking pause (~8.5s silence) when there is buffered speech. */
+  onAutoCommit?: (text: string) => void;
+  /** Fired automatically after 2 minutes of silence; session is already stopped. */
+  onAutoStop?: (remainingText: string) => void;
+}
+
+export interface LiveSpeechOptions {
+  pauseBoundaryMs?: number;
+  autoCommitSilenceMs?: number;
+  autoStopSilenceMs?: number;
 }
 
 export interface LiveSpeechSession {
@@ -58,10 +84,17 @@ export function isLiveSpeechSupported(): boolean {
 }
 
 /**
+ * Pure helper: strips internal pause markers for clean UI display.
+ */
+export function stripPauseMarkers(text: string): string {
+  return text.replace(new RegExp(`\\s*${PAUSE_BOUNDARY_MARKER}+\\s*`, 'g'), ' ').trim();
+}
+
+/**
  * Pure helper: removes the last word (and trailing punctuation) from live dictated text.
  */
 export function removeLastWordFromText(text: string): string {
-  const trimmed = text.trim();
+  const trimmed = stripPauseMarkers(text);
   if (!trimmed) return '';
   const parts = trimmed.split(/\s+/);
   parts.pop();
@@ -70,10 +103,15 @@ export function removeLastWordFromText(text: string): string {
 
 /**
  * Starts instant live Russian streaming speech recognition (Apple Speech on iOS Safari,
- * Google Speech on Android/Desktop Chrome). Auto-restarts seamlessly across mobile silence pauses
- * and supports mid-dictation segment splitting (+Замечание / +Объект) and word-by-word deletion.
+ * Google Speech on Android/Desktop Chrome). Auto-restarts seamlessly across mobile silence pauses,
+ * marks short pauses (>= 3s) for reliable object switching, auto-commits finished phrases on
+ * walking pauses (~8.5s), auto-stops after 2 minutes of silence, and supports mid-dictation
+ * segment splitting (+Замечание / +Объект) and word-by-word deletion.
  */
-export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSession | null {
+export function startLiveSpeech(
+  callbacks: LiveSpeechCallbacks,
+  options?: LiveSpeechOptions
+): LiveSpeechSession | null {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) {
     callbacks.onError(
@@ -83,10 +121,16 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     return null;
   }
 
+  const pauseBoundaryMs = options?.pauseBoundaryMs ?? PAUSE_BOUNDARY_MS;
+  const autoCommitMs = options?.autoCommitSilenceMs ?? AUTO_COMMIT_SILENCE_MS;
+  const autoStopMs = options?.autoStopSilenceMs ?? AUTO_STOP_SILENCE_MS;
+
   let active = true;
   let recognition: BrowserSpeechRecognition | null = null;
   let restartTimer: number | null = null;
   let deleteRestartTimer: number | null = null;
+  let autoCommitTimer: number | null = null;
+  let autoStopTimer: number | null = null;
   let fatalError = false;
 
   // Accumulated finalized chunks across auto-restarts / word edits
@@ -94,17 +138,41 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
   let currentSessionFinal = '';
   let currentInterim = '';
 
-  const getCombinedConfirmed = () =>
+  // Silence tracking for short pause boundary, walking auto-commit, and 2-min auto-stop
+  let lastSpeechAt = Date.now();
+  let lastObservedDisplayText = '';
+  let pauseMarkerInsertedForCurrentSession = false;
+  let lastSeenResultCount = 0;
+  let pauseBeforeResultIndices = new Set<number>();
+
+  const getCombinedConfirmedRaw = () =>
     [committedBeforeRestart, currentSessionFinal].filter(Boolean).join(' ').trim();
 
-  const getFullLiveText = () =>
+  const getFullLiveTextRaw = () =>
     [committedBeforeRestart, currentSessionFinal, currentInterim]
       .filter(Boolean)
       .join(' ')
       .trim();
 
   const emit = () => {
-    callbacks.onLiveText(getCombinedConfirmed(), currentInterim.trim());
+    callbacks.onLiveText(
+      stripPauseMarkers(getCombinedConfirmedRaw()),
+      stripPauseMarkers(currentInterim)
+    );
+  };
+
+  const clearAutoCommitTimer = () => {
+    if (autoCommitTimer) {
+      window.clearTimeout(autoCommitTimer);
+      autoCommitTimer = null;
+    }
+  };
+
+  const clearAutoStopTimer = () => {
+    if (autoStopTimer) {
+      window.clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+    }
   };
 
   const clearPendingTimers = () => {
@@ -116,6 +184,8 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
       window.clearTimeout(deleteRestartTimer);
       deleteRestartTimer = null;
     }
+    clearAutoCommitTimer();
+    clearAutoStopTimer();
   };
 
   const teardownCurrentRecognizer = (mode: 'stop' | 'abort') => {
@@ -145,10 +215,74 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
           spawn();
         } catch {
           active = false;
+          clearPendingTimers();
           callbacks.onStoppedUnexpectedly?.();
         }
       }
     }, delayMs);
+  };
+
+  const cutBufferInternal = (): string => {
+    const fullText = getFullLiveTextRaw();
+    const hadActiveResults = Boolean(currentSessionFinal || currentInterim);
+
+    committedBeforeRestart = '';
+    currentSessionFinal = '';
+    currentInterim = '';
+    lastObservedDisplayText = '';
+    pauseMarkerInsertedForCurrentSession = false;
+    lastSeenResultCount = 0;
+    pauseBeforeResultIndices = new Set<number>();
+    clearAutoCommitTimer();
+    emit();
+
+    // Restart recognizer cleanly only if current recognition already holds results,
+    // so old ev.results won't reappear in the new remark
+    if (hadActiveResults) {
+      if (restartTimer) {
+        window.clearTimeout(restartTimer);
+        restartTimer = null;
+      }
+      if (deleteRestartTimer) {
+        window.clearTimeout(deleteRestartTimer);
+        deleteRestartTimer = null;
+      }
+      teardownCurrentRecognizer('abort');
+      scheduleRespawn(90);
+    }
+    return fullText;
+  };
+
+  const scheduleAutoCommit = () => {
+    clearAutoCommitTimer();
+    if (!active || fatalError || autoCommitMs <= 0) return;
+    if (!stripPauseMarkers(getFullLiveTextRaw())) return;
+
+    autoCommitTimer = window.setTimeout(() => {
+      autoCommitTimer = null;
+      if (!active || fatalError) return;
+      const buffered = stripPauseMarkers(getFullLiveTextRaw());
+      if (!buffered) return;
+      const committed = cutBufferInternal();
+      if (stripPauseMarkers(committed)) {
+        callbacks.onAutoCommit?.(committed);
+      }
+    }, autoCommitMs);
+  };
+
+  const resetAutoStop = () => {
+    clearAutoStopTimer();
+    if (!active || fatalError || autoStopMs <= 0) return;
+
+    autoStopTimer = window.setTimeout(() => {
+      autoStopTimer = null;
+      if (!active || fatalError) return;
+      active = false;
+      clearPendingTimers();
+      const remaining = getFullLiveTextRaw();
+      teardownCurrentRecognizer('stop');
+      callbacks.onAutoStop?.(remaining);
+    }, autoStopMs);
   };
 
   const spawn = () => {
@@ -162,9 +296,25 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
 
     currentSessionFinal = '';
     currentInterim = '';
+    pauseMarkerInsertedForCurrentSession = false;
+    lastSeenResultCount = 0;
+    pauseBeforeResultIndices = new Set<number>();
 
     rec.onresult = (ev) => {
       if (!active || rec !== recognition) return;
+      const now = Date.now();
+
+      // Continuous browsers (e.g. Desktop Chrome) may keep one recognizer alive across a >= 3s pause:
+      // mark the first new result index after a pause so object switches split reliably.
+      if (
+        lastSeenResultCount > 0 &&
+        ev.results.length > lastSeenResultCount &&
+        now - lastSpeechAt >= pauseBoundaryMs
+      ) {
+        pauseBeforeResultIndices.add(lastSeenResultCount);
+      }
+      lastSeenResultCount = ev.results.length;
+
       let finals = '';
       let interims = '';
 
@@ -173,15 +323,41 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
         const res = ev.results[i];
         const piece = (res[0]?.transcript ?? '').trim();
         if (!piece) continue;
+        const sep = pauseBeforeResultIndices.has(i) ? ` ${PAUSE_BOUNDARY_MARKER} ` : ' ';
         if (res.isFinal) {
-          finals = finals ? `${finals} ${piece}` : piece;
+          finals = finals ? `${finals}${sep}${piece}` : piece;
         } else {
-          interims = interims ? `${interims} ${piece}` : piece;
+          interims = interims ? `${interims}${sep}${piece}` : piece;
         }
+      }
+
+      const incomingNonEmpty = Boolean(finals || interims);
+
+      // If speech resumed after a short pause (>= 3s) following a mobile auto-restart,
+      // insert an internal pause marker so a new object spoken after the pause 100% splits cleanly.
+      if (
+        incomingNonEmpty &&
+        committedBeforeRestart &&
+        !pauseMarkerInsertedForCurrentSession &&
+        now - lastSpeechAt >= pauseBoundaryMs
+      ) {
+        if (!committedBeforeRestart.endsWith(PAUSE_BOUNDARY_MARKER)) {
+          committedBeforeRestart = `${committedBeforeRestart} ${PAUSE_BOUNDARY_MARKER}`;
+        }
+        pauseMarkerInsertedForCurrentSession = true;
       }
 
       currentSessionFinal = finals;
       currentInterim = interims;
+
+      const nextDisplay = stripPauseMarkers(getFullLiveTextRaw());
+      if (nextDisplay && nextDisplay !== lastObservedDisplayText) {
+        lastSpeechAt = now;
+        lastObservedDisplayText = nextDisplay;
+        scheduleAutoCommit();
+        resetAutoStop();
+      }
+
       emit();
     };
 
@@ -196,6 +372,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
 
       fatalError = true;
       active = false;
+      clearPendingTimers();
 
       if (err === 'not-allowed' || err === 'service-not-allowed') {
         callbacks.onError(
@@ -228,6 +405,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
       }
       currentSessionFinal = '';
       currentInterim = '';
+      pauseMarkerInsertedForCurrentSession = false;
       emit();
 
       if (active && !fatalError) {
@@ -242,6 +420,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     } catch {
       fatalError = true;
       active = false;
+      clearPendingTimers();
       callbacks.onError(
         'unknown',
         'Не удалось запустить микрофон. Попробуйте ещё раз.'
@@ -249,13 +428,14 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     }
   };
 
+  resetAutoStop();
   spawn();
 
   return {
     stop: () => {
       active = false;
       clearPendingTimers();
-      const fullText = getFullLiveText();
+      const fullText = getFullLiveTextRaw();
       teardownCurrentRecognizer('stop');
       return fullText;
     },
@@ -266,32 +446,28 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     },
     cutSegment: () => {
       if (!active) return '';
-      const fullText = getFullLiveText();
-      const hadActiveResults = Boolean(currentSessionFinal || currentInterim);
-
-      committedBeforeRestart = '';
-      currentSessionFinal = '';
-      currentInterim = '';
-      emit();
-
-      // Restart recognizer cleanly only if current recognition already holds results,
-      // so old ev.results won't reappear in the new remark
-      if (hadActiveResults) {
-        clearPendingTimers();
-        teardownCurrentRecognizer('abort');
-        scheduleRespawn(90);
-      }
-      return fullText;
+      lastSpeechAt = Date.now();
+      resetAutoStop();
+      return cutBufferInternal();
     },
     deleteLastWord: () => {
       if (!active) return false;
-      const fullText = getFullLiveText();
-      if (!fullText) return false;
+      const fullText = getFullLiveTextRaw();
+      if (!stripPauseMarkers(fullText)) return false;
 
       const hadActiveResults = Boolean(currentSessionFinal || currentInterim);
       committedBeforeRestart = removeLastWordFromText(fullText);
       currentSessionFinal = '';
       currentInterim = '';
+      pauseMarkerInsertedForCurrentSession = false;
+      lastSpeechAt = Date.now();
+      lastObservedDisplayText = stripPauseMarkers(getFullLiveTextRaw());
+      if (lastObservedDisplayText) {
+        scheduleAutoCommit();
+      } else {
+        clearAutoCommitTimer();
+      }
+      resetAutoStop();
       emit();
 
       // Debounce recognizer reset so rapid multi-taps erase words instantly without resurrecting deleted words

@@ -350,12 +350,14 @@ export const App: React.FC = () => {
   // ---------- INSTANT AUTOMATIC RAILWAY PARSING OF DICTATED TEXT ----------
 
   const handleDictationFinished = useCallback(
-    (rawText: string, options?: { forceNewObject?: boolean }) => {
+    (rawText: string, options?: { forceNewObject?: boolean; silent?: boolean }) => {
       if (!activeNote) return;
 
       const segments = parseDictationToSegments(rawText, DEFAULT_RAILWAY_RULES, true);
       if (segments.length === 0) {
-        notify('Речь не разобрана — попробуйте ещё раз');
+        if (!options?.silent) {
+          notify('Речь не разобрана — попробуйте ещё раз');
+        }
         return;
       }
 
@@ -382,6 +384,8 @@ export const App: React.FC = () => {
       // Flush immediately after voice dictation so sudden mobile app swipe-close never loses spoken remarks
       window.setTimeout(() => flushPendingSaves(), 0);
       setUndoSnapshot({ noteId: activeNote.id, previousGroups: prevGroupsCopy });
+
+      if (options?.silent) return;
 
       const addedCount = appended.addedRemarkIds.length;
       const addedGroups = appended.addedGroupIds.length;

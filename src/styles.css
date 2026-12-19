@@ -1222,12 +1222,21 @@ button {
   letter-spacing: 0.04em;
 }
 
+.rec-dot-label.saved {
+  color: #16a34a;
+}
+
 .rec-dot {
   width: 10px;
   height: 10px;
   border-radius: 50%;
   background: var(--danger);
   animation: pulseDot 1s ease-in-out infinite;
+}
+
+.rec-dot.saved {
+  background: #16a34a;
+  animation: none;
 }
 
 @keyframes pulseDot {

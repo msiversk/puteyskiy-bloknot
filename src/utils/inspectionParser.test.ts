@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RAILWAY_RULES } from '../data/railwayDictionary';
+import { PAUSE_BOUNDARY_MARKER } from './liveSpeech';
 import {
   appendSegmentsToGroups,
   cleanWhisperHallucinations,
@@ -292,5 +293,91 @@ describe('inspectionParser', () => {
     // 7. Negated restriction/closure guards
     expect(detectRemarkSeverity('Ограничение снято, без ограничения скорости')).toBe('normal');
     expect(detectRemarkSeverity('Закрытый переезд, закрыть наряд')).toBe('normal');
+  });
+
+  it('v2.5: standalone "далее"/"дальше", reverse ordinal turnouts/tracks, and pause-marker object switching', () => {
+    // 1. Standalone "далее" and "дальше" split remarks cleanly
+    const rawCmd =
+      'Стрелка 2 стекло на рельса просадка 8 далее уширение 1532 дальше перекос 10';
+    const { groups: gCmd } = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments(rawCmd, DEFAULT_RAILWAY_RULES, true),
+      1000
+    );
+    expect(gCmd).toHaveLength(1);
+    expect(gCmd[0].objectName).toBe('Стрелочный перевод №2');
+    expect(gCmd[0].remarks.map((r) => r.text)).toEqual([
+      'В стыке рамного рельса просадка 8 мм',
+      'Уширение 1532 мм',
+      'Перекос 10 мм',
+    ]);
+
+    // 2. Guards: "и так далее" and "далее по перегону" must NOT split!
+    const safe1 = parseDictationToSegments(
+      'Отсутствуют болты, шайбы и так далее',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(safe1).toHaveLength(1);
+    expect(safe1[0].remarkText).toBe('Отсутствуют болты, шайбы и так далее');
+
+    const safe2 = parseDictationToSegments(
+      'Просадка 10 мм дальше по перегону выплеск',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(safe2).toHaveLength(1);
+
+    // 3. Reverse ordinal turnouts & tracks + count guard ("две стрелки")
+    const revRaw =
+      'на четвёртой стрелке встык у равного рельса просадка далее по третьему пути перекос 12';
+    const { groups: gRev } = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments(revRaw, DEFAULT_RAILWAY_RULES, true),
+      2000
+    );
+    expect(gRev.map((g) => g.objectName)).toEqual(['Стрелочный перевод №4', 'Путь №3']);
+    expect(gRev[0].remarks[0].text).toBe('В стыке рамного рельса просадка');
+    expect(gRev[1].remarks[0].text).toBe('Перекос 12 мм');
+
+    const rev2 = parseDictationToSegments(
+      'на втором стрелочном переводе ослаблены болты',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(rev2[0].objectName).toBe('Стрелочный перевод №2');
+    expect(rev2[0].remarkText).toBe('Ослаблены болты');
+
+    // Plural count guard: "две стрелки" MUST NOT create Стрелочный перевод №2
+    const countGuard = parseDictationToSegments(
+      'осмотрены две стрелки без замечаний',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(countGuard[0].objectName).toBeNull();
+
+    // 4. Short pause (3s): switches to new object 100%, while keeping a single split measurement intact!
+    const switchAfterPause = parseDictationToSegments(
+      `Стрелка 2 просадка 8 ${PAUSE_BOUNDARY_MARKER} четвёртая стрелка уширение 1532`,
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gPause } = appendSegmentsToGroups([], switchAfterPause, 3000);
+    expect(gPause.map((g) => g.objectName)).toEqual([
+      'Стрелочный перевод №2',
+      'Стрелочный перевод №4',
+    ]);
+    expect(gPause[0].remarks[0].text).toBe('Просадка 8 мм');
+    expect(gPause[1].remarks[0].text).toBe('Уширение 1532 мм');
+
+    // Short pause mid-remark (reading ПШ gauge): merges seamlessly with NO ugly period!
+    const gaugePause = parseDictationToSegments(
+      `Стрелка 2 в стыке рамного рельса просадка ${PAUSE_BOUNDARY_MARKER} восемь миллиметров`,
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(gaugePause).toHaveLength(1);
+    expect(gaugePause[0].objectName).toBe('Стрелочный перевод №2');
+    expect(gaugePause[0].remarkText).toBe('В стыке рамного рельса просадка 8 мм');
   });
 });

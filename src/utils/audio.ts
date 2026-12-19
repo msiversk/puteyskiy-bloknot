@@ -33,17 +33,21 @@ export function prepareBeepAudio(): void {
 }
 
 /**
- * Plays a short start/stop confirmation chime (plus Android haptic tap).
+ * Plays a short start/stop/auto-stop confirmation chime (plus Android haptic feedback).
  * Volume is 0..100 (default 50). 0 = muted.
  */
 export function playRecordBeep(
-  kind: 'start' | 'stop',
+  kind: 'start' | 'stop' | 'autostop',
   volumePercent: number,
   vibrationEnabled = true
 ): void {
   const clamped = Math.max(0, Math.min(100, volumePercent));
 
-  triggerHaptic(kind === 'start' ? 35 : [25, 45, 25], vibrationEnabled);
+  if (kind === 'autostop') {
+    triggerHaptic([60, 80, 60, 80, 110], vibrationEnabled);
+  } else {
+    triggerHaptic(kind === 'start' ? 35 : [25, 45, 25], vibrationEnabled);
+  }
 
   if (clamped <= 0) return;
 
@@ -71,6 +75,12 @@ export function playRecordBeep(
     if (kind === 'start') {
       scheduleTone(660, 0, 0.085);
       scheduleTone(880, 0.07, 0.1);
+    } else if (kind === 'autostop') {
+      // Unmistakable double descending chime for 2-minute silence auto-stop
+      scheduleTone(780, 0, 0.08);
+      scheduleTone(560, 0.09, 0.1);
+      scheduleTone(640, 0.26, 0.08);
+      scheduleTone(440, 0.35, 0.15);
     } else {
       scheduleTone(780, 0, 0.08);
       scheduleTone(520, 0.09, 0.12);

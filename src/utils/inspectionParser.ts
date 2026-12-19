@@ -8,6 +8,7 @@ import {
   RemarkSeverity,
   updateRemarkWithGrace,
 } from '../storage/db';
+import { PAUSE_BOUNDARY_MARKER } from './liveSpeech';
 import { applyRailwayCorrection } from './railwayCorrector';
 
 export interface ObjectBreakdown {
@@ -67,10 +68,19 @@ export function cleanWhisperHallucinations(raw: string): string {
     text = text.replace(re, ' ');
   }
 
-  // Strip truncated trailing command like "...шпал. След"
+  // Strip truncated trailing command like "...шпал. След" or "...просадка дальше",
+  // while preserving natural Russian endings like "...и так далее" or "...чуть дальше".
   text = text.replace(
-    /(?:^|[.!?,;:\s]+)(?:след\.?|следую?щ[а-яё]*|нов(?:ая|ой)\s+строк[а-яё]*|нов(?:ое|ого)\s+замечан[а-яё]*|далее)\s*$/i,
-    ''
+    /(^|[.!?,;:\s]+)(след\.?|следую?щ[а-яё]*|нов(?:ая|ой)\s+строк[а-яё]*|нов(?:ое|ого)\s+замечан[а-яё]*|далее|дальше)\s*$/i,
+    (match, sep: string, word: string, offset: number, full: string) => {
+      if (/^(?:далее|дальше)$/i.test(word)) {
+        const leftContext = full.slice(Math.max(0, offset - 20), offset + sep.length).trim();
+        if (/(?:^|[\s,])(?:и\s+так|так|чуть|немного|ещ[её]|не)$/i.test(leftContext)) {
+          return match;
+        }
+      }
+      return '';
+    }
   );
 
   text = text.replace(/\s+/g, ' ').trim();
@@ -310,6 +320,12 @@ function formatObjectName(raw: string): string {
     (_, num: string, rest: string) => `Стрелочный перевод №${num}${rest}`
   );
 
+  // Reverse ordinal turnout header: "4-я стрелка" / "4-й стрелке" / "2-й стрелочный перевод" -> "Стрелочный перевод №4"
+  name = name.replace(
+    /^(\d+[а-яёa-z]?)(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу])(.*)$/i,
+    (_, num: string, rest: string) => `Стрелочный перевод №${num}${rest}`
+  );
+
   if (/^[а-яё]/.test(name[0])) {
     name = name[0].toUpperCase() + name.slice(1);
   }
@@ -321,7 +337,7 @@ function normalizeTrackHeaderNominative(rawTrack: string): string {
 
   // "2-му главному пути" / "2-м главном пути" -> "2-й главный путь"
   out = out.replace(
-    /^(\d+)(?:-?(?:му|м|й))?\s+(главн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))\s+пут[ьи]/i,
+    /^(\d+)(?:-?(?:му|ему|м|ом|ем|й|ый|ой|ий))?\s+(главн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))\s+пут[ьи]/i,
     (_m, num: string, adj: string) => {
       const a = adj.toLowerCase();
       const nomAdj = a.startsWith('главн')
@@ -337,8 +353,8 @@ function normalizeTrackHeaderNominative(rawTrack: string): string {
     }
   );
 
-  // "2-му пути" / "2 пути" -> "Путь №2"
-  out = out.replace(/^(\d+)(?:-?(?:му|м|й))?\s+пут[ьи](?=$|[^а-яё])/i, 'Путь №$1');
+  // "2-му пути" / "3-м пути" / "3-й путь" / "2 пути" -> "Путь №2" / "Путь №3"
+  out = out.replace(/^(\d+)(?:-?(?:му|ему|м|ом|ем|й|ый|ой|ий))?\s+пут[ьи](?=$|[^а-яё])/i, 'Путь №$1');
 
   // "пути №3" / "путь 3" -> "Путь №3"
   out = out.replace(/^пут[иь]\s*(?:№|номер)?\s*(\d+)/i, 'Путь №$1');
@@ -365,7 +381,7 @@ const TRACK_PREDICATE_GUARD_RE =
 
 // Known child object starts that may immediately follow a Station/Haul name without punctuation
 const CHILD_OBJECT_START_RE =
-  /(?:(?:на|по)\s+)?(?:\d+\s*км|ПК\d+|стрелочн[а-яё]{2,3}\s+перевод|стрелк[ае]\s*(?:№|\d)|сп\s*№?\d|мост[ауе]?\s+(?:на\s+)?\d|путепровод|водопропускн|труб[аеу]\s+\d|переезд[ауе]?\s+\d|пут[иь]\s*(?:№|\d)|\d+(?:-?(?:й|му|м))?\s+главн)/i;
+  /(?:(?:на|по)\s+)?(?:\d+\s*км|ПК\d+|стрелочн[а-яё]{2,3}\s+перевод|стрелк[ае]\s*(?:№|\d)|сп\s*№?\d|\d+(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод|стрелк[аеу])|мост[ауе]?\s+(?:на\s+)?\d|путепровод|водопропускн|труб[аеу]\s+\d|переезд[ауе]?\s+\d|пут[иь]\s*(?:№|\d)|\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\s+(?:главн|боков|при[её]мо|подъездн|станционн)?[а-яё-]*\s*пут[ьи])/i;
 
 interface ExtractedObject {
   objectName: string | null;
@@ -487,9 +503,9 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
-  // Pattern 2A: Composite address "На 142 км ПК3 стрелка 4 ..." -> switch with coords preserved!
+  // Pattern 2A: Composite address "На 142 км ПК3 стрелка 4 ..." / "На 142 км ПК3 4-я стрелка ..." -> switch with coords preserved!
   const coordPlusTurnoutRe =
-    /^(?:на\s+)?(\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?)\s*,?\s*(?:на\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[ае]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:-\d+)?)(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:на\s+)?(\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?)\s*,?\s*(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[ае]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:-\d+)?|\d+[а-яёa-z]?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу]))(?:[\s.,:;—-]+(.*))?$/i;
   const mCoordTurnout = trimmed.match(coordPlusTurnoutRe);
   if (mCoordTurnout) {
     const swName = formatObjectName(mCoordTurnout[2]);
@@ -502,9 +518,9 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
-  // Pattern 2B: Turnout / turnout range
+  // Pattern 2B: Turnout / turnout range (both "Стрелка 4" and reverse ordinal "4-я стрелка" / "на 4-й стрелке" / "2-й стрелочный перевод")
   const turnoutRe =
-    /^(?:на\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[ае]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:-\d+)?(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?)(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[ае]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:-\d+)?(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?|\d+[а-яёa-z]?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу])(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?)(?:[\s.,:;—-]+(.*))?$/i;
   const mTurnout = trimmed.match(turnoutRe);
   if (mTurnout) {
     return {
@@ -534,9 +550,9 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
-  // Pattern 4: Track + optional coordinates ("По 2-му главному пути 124 км ПК5 ...", "По пути №3", "Путь 3")
+  // Pattern 4: Track + optional coordinates ("По 2-му главному пути 124 км ПК5 ...", "По 3-му пути", "На 5-м пути", "Путь 3")
   const trackRe =
-    /^(?:(?:по|на)\s+)?((?:пут[иь]\s*(?:№|номер)?\s*\d+|\d+(?:-?(?:й|му|м))?\s+(?:главн(?:ый|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|боков(?:ой|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))?\s*пут[ьи]|(?:главн(?:ый|ому|ом)|ч[её]тн(?:ый|ому|ом)|неч[её]тн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом))\s+пут[ьи](?:\s*(?:№|номер)?\s*\d+)?))(?:\s+(?:на\s+)?(\d+\s*км(?:\s*,?\s*ПК\d+(?:-\d+)?)?))?(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:(?:по|на)\s+)?((?:пут[иь]\s*(?:№|номер)?\s*\d+|\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\s+(?:главн(?:ый|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|боков(?:ой|ому|ом)|подъездн(?:ой|ому|ом)|станционн(?:ый|ому|ом))?\s*пут[ьи]|(?:главн(?:ый|ому|ом)|ч[её]тн(?:ый|ому|ом)|неч[её]тн(?:ый|ому|ом)|боков(?:ой|ому|ом)|при[её]мо-отправочн(?:ый|ому|ом)|подъездн(?:ой|ому|ом))\s+пут[ьи](?:\s*(?:№|номер)?\s*\d+)?))(?:\s+(?:на\s+)?(\d+\s*км(?:\s*,?\s*ПК\d+(?:-\d+)?)?))?(?:[\s.,:;—-]+(.*))?$/i;
   const mTrack = trimmed.match(trackRe);
   if (mTrack) {
     const rawTrackPart = mTrack[1];
@@ -636,19 +652,23 @@ export function parseDictationToSegments(
     '\n@@OBJECT@@'
   );
 
-  // 3b. Section/object switches after a clear sentence boundary
+  // 3b. Section/object switches after a clear sentence boundary OR a dictation pause (>= 3s)
+  const boundaryPattern = `(?:[.!?]+\\s+|\\s*${PAUSE_BOUNDARY_MARKER}+\\s*)`;
   marked = marked.replace(
-    /([.!?]+\s+)((?:на\s+)?(?:станци[яиею]|перегон[аеу]?))(?=[.,:;—\s]|$)/gi,
-    '\n$2'
+    new RegExp(`${boundaryPattern}((?:на\\s+)?(?:станци[яиею]|перегон[аеу]?))(?=[.,:;—\\s]|$)`, 'gi'),
+    '\n$1'
   );
   marked = marked.replace(
-    /([.!?]+\s+)((?:на\s+|по\s+)?(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[ае]|сп|мост[ауе]?|путепровод[ауе]?|водопропускн(?:ая|ой)\s+труб[аеу]|труб[аеу]|переезд[ауе]?|пут[иь])\s*(?:№|номер|\d+\s*км|\d+))/gi,
-    '\n$2'
+    new RegExp(
+      `${boundaryPattern}((?:на\\s+|по\\s+)?(?:(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[ае]|сп|мост[ауе]?|путепровод[ауе]?|водопропускн(?:ая|ой)\\s+труб[аеу]|труб[аеу]|переезд[ауе]?|пут[иь])\\s*(?:№|номер|\\d+\\s*км|\\d+)|\\d+[а-яёa-z]?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[а-яё]{0,2}|стрелк[аеу])|\\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем))?\\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\\s+)?пут[ьи]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?|ПК\\d+(?:-\\d+)?))`,
+      'gi'
+    ),
+    '\n$1'
   );
 
   // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb
   marked = marked.replace(
-    /(\s+)(на\s+стрелочном\s+переводе\s*(?:№|номер)?\s*\d+|по\s+пути\s*(?:№|номер)\s*\d+)/gi,
+    /(\s+)((?:на|по)\s+(?:стрелочн[а-яё]{2,3}\s+переводе\s*(?:№|номер)?\s*\d+|\d+[а-яёa-z]?(?:-(?:й|ой|ей|м|ом|ем))?\s+(?:стрелк[ае]|стрелочном\s+переводе)|пути\s*(?:№|номер)\s*\d+|\d+(?:-?(?:му|ему|м|ом|ем))\s+(?:(?:главн|боков|при[её]мо-отправочн|подъездн|станционн)[а-яё-]*\s+)?пути))/gi,
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 45), offset).trim();
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
@@ -658,11 +678,25 @@ export function parseDictationToSegments(
     }
   );
 
-  // 3d. Remark-break commands with expanded noun guard
+  // 3d. Remark-break commands with expanded noun guard (including standalone "далее" and "дальше")
   marked = marked.replace(
-    /(^|[.!?,;:\s]+)(?:с\s+новой\s+строки|новая\s+строка|(?:следую?щ(?:ее|ая|ий|ей|ую)|нов(?:ое|ая)|далее)\s+замечани[ея]|(?:(?:и|на)\s+)?следую?щ(?:ее|ая|ий|ей))(?!\s+(?:шпал|брус|стык|рельс|опор|прол[её]т|пикет|метр|километр|стрелк|пут|накладк|день|смен|пункт\s+плана))(?=$|[.,:;—\s])/gi,
+    /(^|[.!?,;:\s]+)(?:с\s+новой\s+строки|новая\s+строка|(?:следую?щ(?:ее|ая|ий|ей|ую)|нов(?:ое|ая)|далее|дальше)\s+замечани[ея]|(?:(?:и|на)\s+)?следую?щ(?:ее|ая|ий|ей))(?!\s+(?:шпал|брус|стык|рельс|опор|прол[её]т|пикет|метр|километр|стрелк|пут|накладк|день|смен|пункт\s+плана))(?=$|[.,:;—\s])/gi,
     '\n@@REMARK@@'
   );
+  marked = marked.replace(
+    /(^|[.!?,;:\s]+)(далее|дальше)(?!\s+(?:по\s+(?:пути(?!\s*(?:№|номер|\d))|перегону|участку|тексту|списку|направлению)|от(?=$|\s)|чем(?=$|\s)|не(?=$|\s)|продолжа))(?=$|[.,:;—\s])/gi,
+    (match, sep: string, _word: string, offset: number, full: string) => {
+      // Never split "и так далее" / "так далее" / "чуть дальше" / "не дальше"
+      const leftContext = full.slice(Math.max(0, offset - 20), offset + sep.length).trim();
+      if (/(?:^|[\s,])(?:и\s+так|так|чуть|немного|ещ[её]|не)$/i.test(leftContext)) {
+        return match;
+      }
+      return '\n@@REMARK@@';
+    }
+  );
+
+  // Strip any remaining pause markers inside a single continuous remark (e.g. short 3s gauge measurement pause)
+  marked = marked.replace(new RegExp(`\\s*${PAUSE_BOUNDARY_MARKER}+\\s*`, 'g'), ' ');
 
   const rawChunks = marked
     .split('\n')

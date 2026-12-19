@@ -55,7 +55,10 @@ interface NoteEditorProps {
   onBack: () => void;
   onUpdateNote: (patch: Partial<NoteItem>) => void;
   onRequestDeleteNote: () => void;
-  onDictationFinished: (rawText: string, options?: { forceNewObject?: boolean }) => void;
+  onDictationFinished: (
+    rawText: string,
+    options?: { forceNewObject?: boolean; silent?: boolean }
+  ) => void;
   onUndoLastDictation: () => void;
   onOpenShare: () => void;
   onNotify: (msg: string) => void;
@@ -144,10 +147,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const [isRecording, setIsRecording] = useState(false);
   const [awaitingNewObject, setAwaitingNewObject] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<'listening' | 'saved'>('listening');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveConfirmed, setLiveConfirmed] = useState('');
   const [liveInterim, setLiveInterim] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
+
+  // Fresh refs for async live-speech callbacks (auto-commit on pause, 2-min auto-stop)
+  const awaitingNewObjectRef = useRef(awaitingNewObject);
+  awaitingNewObjectRef.current = awaitingNewObject;
+  const onDictationFinishedRef = useRef(onDictationFinished);
+  onDictationFinishedRef.current = onDictationFinished;
+  const soundVolumeRef = useRef(soundVolume);
+  soundVolumeRef.current = soundVolume;
+  const vibrationEnabledRef = useRef(vibrationEnabled);
+  vibrationEnabledRef.current = vibrationEnabled;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
 
   const [keyboardModalOpen, setKeyboardModalOpen] = useState(false);
   const [keyboardDraft, setKeyboardDraft] = useState('');
@@ -463,6 +479,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
+    setLiveStatus('listening');
     hadLiveCommitsRef.current = false;
     setLiveConfirmed('');
     setLiveInterim('');
@@ -473,11 +490,49 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onLiveText: (confirmed, interim) => {
         setLiveConfirmed(confirmed);
         setLiveInterim(interim);
+        if (confirmed || interim) {
+          setLiveStatus('listening');
+        }
+      },
+      onAutoCommit: (chunk) => {
+        if (!chunk.trim()) return;
+        triggerHaptic(18, vibrationEnabledRef.current);
+        hadLiveCommitsRef.current = true;
+        const forceObj = awaitingNewObjectRef.current;
+        setAwaitingNewObject(false);
+        setLiveStatus('saved');
+        onDictationFinishedRef.current(chunk, {
+          forceNewObject: forceObj || undefined,
+          silent: true,
+        });
+      },
+      onAutoStop: (remainingText) => {
+        clearTimers();
+        speechSessionRef.current = null;
+        const forceObj = awaitingNewObjectRef.current;
+        hadLiveCommitsRef.current = false;
+        setIsRecording(false);
+        setAwaitingNewObject(false);
+        setLiveStatus('listening');
+        setConfirmCancel(false);
+        setLiveConfirmed('');
+        setLiveInterim('');
+
+        playRecordBeep('autostop', soundVolumeRef.current, vibrationEnabledRef.current);
+
+        if (remainingText.trim()) {
+          onDictationFinishedRef.current(remainingText, {
+            forceNewObject: forceObj || undefined,
+            silent: true,
+          });
+        }
+        onNotifyRef.current('Диктовка остановлена после 2 мин тишины');
       },
       onError: (code, message) => {
         clearTimers();
         speechSessionRef.current = null;
         setIsRecording(false);
+        setLiveStatus('listening');
         setLiveConfirmed('');
         setLiveInterim('');
 
@@ -485,14 +540,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           // Seamless offline fallback using the phone's built-in offline keyboard microphone
           setKeyboardDraft('');
           setKeyboardModalOpen(true);
-          onNotify(message);
+          onNotifyRef.current(message);
         } else {
-          onNotify(message);
+          onNotifyRef.current(message);
         }
       },
       onStoppedUnexpectedly: () => {
         clearTimers();
         setIsRecording(false);
+        setLiveStatus('listening');
       },
     });
 
@@ -523,6 +579,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     hadLiveCommitsRef.current = true;
     const forceObj = awaitingNewObject;
     setAwaitingNewObject(false);
+    setLiveStatus('saved');
     onDictationFinished(chunk, forceObj ? { forceNewObject: true } : undefined);
   };
 
@@ -590,6 +647,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     hadLiveCommitsRef.current = false;
     setIsRecording(false);
     setAwaitingNewObject(false);
+    setLiveStatus('listening');
     setConfirmCancel(false);
     setLiveConfirmed('');
     setLiveInterim('');
@@ -627,6 +685,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     hadLiveCommitsRef.current = false;
     setIsRecording(false);
     setAwaitingNewObject(false);
+    setLiveStatus('listening');
     setConfirmCancel(false);
     setElapsedSec(0);
     setLiveConfirmed('');
@@ -1109,9 +1168,21 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         {isRecording && (
           <section className={`live-transcript-card ${awaitingNewObject ? 'awaiting-object' : ''}`}>
             <div className="focus-recording-head">
-              <div className="rec-dot-label">
-                <span className="rec-dot" />
-                {awaitingNewObject ? 'Назовите новый объект' : 'Сейчас записывается'}
+              <div
+                className={`rec-dot-label ${
+                  !awaitingNewObject && liveStatus === 'saved' && !hasLiveText ? 'saved' : ''
+                }`}
+              >
+                <span
+                  className={`rec-dot ${
+                    !awaitingNewObject && liveStatus === 'saved' && !hasLiveText ? 'saved' : ''
+                  }`}
+                />
+                {awaitingNewObject
+                  ? 'Назовите новый объект'
+                  : liveStatus === 'saved' && !hasLiveText
+                    ? 'Записано · говорите дальше'
+                    : 'Слушаю…'}
               </div>
               <span className="rec-timer">{formatDuration(elapsedSec)}</span>
             </div>
@@ -1126,7 +1197,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 <span className="live-placeholder">
                   {awaitingNewObject
                     ? 'Скажите название объекта (Стрелка 12, Путь 3, Мост…) и нажмите «+ Замечание»'
-                    : 'Говорите — слова появятся здесь крупными буквами...'}
+                    : liveStatus === 'saved'
+                      ? 'Прошлая фраза уже в осмотре — назовите следующую стрелку, путь или замечание…'
+                      : 'Говорите — слова появятся здесь крупными буквами...'}
                 </span>
               )}
             </div>

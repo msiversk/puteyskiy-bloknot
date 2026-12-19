@@ -229,18 +229,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="cmd-cheat-list">
                     <div className="cmd-cheat-row">
                       <strong>Новое замечание:</strong> скажите{' '}
-                      <span className="cmd-pill">следующее</span>,{' '}
-                      <span className="cmd-pill">новая строка</span> или{' '}
-                      <span className="cmd-pill">далее</span> — начнётся следующий пункт.
+                      <span className="cmd-pill">далее</span>,{' '}
+                      <span className="cmd-pill">дальше</span>,{' '}
+                      <span className="cmd-pill">следующее</span> или{' '}
+                      <span className="cmd-pill">новая строка</span> — начнётся следующий пункт.
                     </div>
                     <div className="cmd-cheat-row">
                       <strong>Новый объект:</strong> просто назовите{' '}
-                      <span className="cmd-pill">Стрелка 5</span>,{' '}
+                      <span className="cmd-pill">Стрелка 4</span>,{' '}
+                      <span className="cmd-pill">на четвёртой стрелке</span>,{' '}
                       <span className="cmd-pill">Путь №3</span>,{' '}
+                      <span className="cmd-pill">по третьему пути</span>,{' '}
                       <span className="cmd-pill">Перегон …</span>,{' '}
-                      <span className="cmd-pill">Станция …</span>,{' '}
                       <span className="cmd-pill">Мост 2045 км</span> или{' '}
                       <span className="cmd-pill">220 км ПК 8</span>.
+                    </div>
+                    <div className="cmd-cheat-row">
+                      <strong>Паузы при обходе:</strong> через 8–9 сек тишины готовая фраза сама
+                      переносится в осмотр, а через 2 минуты полной тишины микрофон отключается сам
+                      со звуковым и вибросигналом.
                     </div>
                     <div className="cmd-cheat-row">
                       <strong>Выделение цветом:</strong>{' '}
