@@ -239,4 +239,68 @@ describe('applyRailwayCorrection', () => {
       ).text
     ).toBe('Боковой износ остряков 5 мм, вертикальный износ левого рамного рельса 8 мм');
   });
+
+  it('v2.7 full dictionary audit: unique IDs, no word-eating or false positives, and systematic ASR mishearings across all categories', () => {
+    // 1. Every built-in dictionary rule ID must be unique
+    const ids = DEFAULT_RAILWAY_RULES.map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // 2. No word-eating bugs & no false positives on normal phrases
+    expect(
+      applyRailwayCorrection(
+        'скрепление кб, шаблон пеша, расширение колеи, пучиный горб, клеймы жбр',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe('Скрепление КБ, шаблон ПШ, уширение колеи, пучинный горб, клеммы ЖБР');
+
+    expect(
+      applyRailwayCorrection(
+        'уширение до 46 мм, просадка 30 в стыке, заиление трубы, подушки башмака',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe('Уширение до 46 мм, просадка 30 мм в стыке, заиление трубы, подушки башмака');
+
+    // 3. Safe contextual DУ-46 & defect codes 30В/30Г
+    expect(
+      applyRailwayCorrection('записать в до 46, дефект 30 в, код 30 г', DEFAULT_RAILWAY_RULES).text
+    ).toBe('Записать в ДУ-46, дефект 30В, код 30Г');
+
+    // 4. Systematic compound splits across all cases
+    expect(
+      applyRailwayCorrection(
+        'очистить водо отводную канаву, заменить под рельсовые и на шпальные прокладки, клее болтового стыка, колесо сбрасывающего башмака',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Очистить водоотводную канаву, заменить подрельсовые и нашпальные прокладки, клееболтового стыка, колесосбрасывающего башмака'
+    );
+
+    expect(
+      applyRailwayCorrection(
+        'повреждение гидро изоляции, электро привода, шурупов дюбелей, контр уголка, меж остряковой тяги, уровнительного пролёта',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Повреждение гидроизоляции, электропривода, шурупов-дюбелей, контруголка, межостряковой тяги, уравнительного пролёта'
+    );
+
+    // 5. Folk/homophone ASR mishearings across turnouts, fasteners, roadbed & ИССО
+    expect(
+      applyRailwayCorrection(
+        'заменить серговые болты, заплатные болты, клеймовые болты, карневой мостик, лапку у девушки',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Заменить серьговые болты, закладные болты, клеммные болты, корневой мостик, лапку удержки'
+    );
+
+    expect(
+      applyRailwayCorrection(
+        'координаты приводной кривой, условие крестовины, провисы спал, башмоки, ребарда, струбцына, гобарит, декаэр, трещина шкапной стенки',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe(
+      'Ординаты переводной кривой, усовик крестовины, провисы шпал, башмаки, реборда, струбцина, габарит, ДКР, трещина шкафной стенки'
+    );
+  });
 });
