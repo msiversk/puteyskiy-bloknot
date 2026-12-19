@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
+  Delete,
   FileText,
   FolderPlus,
   Highlighter,
@@ -53,7 +54,7 @@ interface NoteEditorProps {
   onBack: () => void;
   onUpdateNote: (patch: Partial<NoteItem>) => void;
   onRequestDeleteNote: () => void;
-  onDictationFinished: (rawText: string) => void;
+  onDictationFinished: (rawText: string, options?: { forceNewObject?: boolean }) => void;
   onUndoLastDictation: () => void;
   onOpenShare: () => void;
   onNotify: (msg: string) => void;
@@ -135,8 +136,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartPos = useRef<{ x: number; y: number } | null>(null);
   const cancelConfirmTimerRef = useRef<number | null>(null);
+  const deleteHoldTimeoutRef = useRef<number | null>(null);
+  const deleteHoldIntervalRef = useRef<number | null>(null);
+  const hadLiveCommitsRef = useRef(false);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [awaitingNewObject, setAwaitingNewObject] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveConfirmed, setLiveConfirmed] = useState('');
   const [liveInterim, setLiveInterim] = useState('');
@@ -218,9 +223,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setActiveRemarkId(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
+    setAwaitingNewObject(false);
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
       if (cancelConfirmTimerRef.current) window.clearTimeout(cancelConfirmTimerRef.current);
+      if (deleteHoldTimeoutRef.current) window.clearTimeout(deleteHoldTimeoutRef.current);
+      if (deleteHoldIntervalRef.current) window.clearInterval(deleteHoldIntervalRef.current);
       if (speechSessionRef.current) {
         speechSessionRef.current.cancel();
         speechSessionRef.current = null;
@@ -396,6 +404,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   // ---------- LIVE STREAMING DICTATION (INSTANT WORD-BY-WORD!) ----------
 
+  const stopDeleteHold = () => {
+    if (deleteHoldTimeoutRef.current) {
+      window.clearTimeout(deleteHoldTimeoutRef.current);
+      deleteHoldTimeoutRef.current = null;
+    }
+    if (deleteHoldIntervalRef.current) {
+      window.clearInterval(deleteHoldIntervalRef.current);
+      deleteHoldIntervalRef.current = null;
+    }
+  };
+
   const clearTimers = () => {
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
@@ -405,6 +424,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       window.clearTimeout(cancelConfirmTimerRef.current);
       cancelConfirmTimerRef.current = null;
     }
+    stopDeleteHold();
   };
 
   const handleStartDictation = () => {
@@ -416,6 +436,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setActiveRemarkId(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
+    setAwaitingNewObject(false);
+    hadLiveCommitsRef.current = false;
     setLiveConfirmed('');
     setLiveInterim('');
 
@@ -458,6 +480,78 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }, 1000);
   };
 
+  const handleLiveCommitRemark = () => {
+    const session = speechSessionRef.current;
+    if (!session) return;
+    const chunk = session.cutSegment();
+    if (!chunk.trim()) {
+      if (awaitingNewObject) {
+        onNotify('Сначала назовите новый объект голосом');
+      } else {
+        onNotify('Продиктуйте замечание, затем нажмите «+ Замечание»');
+      }
+      return;
+    }
+
+    triggerHaptic(20, vibrationEnabled);
+    hadLiveCommitsRef.current = true;
+    const forceObj = awaitingNewObject;
+    setAwaitingNewObject(false);
+    onDictationFinished(chunk, forceObj ? { forceNewObject: true } : undefined);
+  };
+
+  const handleLiveNewObject = () => {
+    const session = speechSessionRef.current;
+    if (!session) return;
+    const chunk = session.cutSegment();
+
+    triggerHaptic(24, vibrationEnabled);
+
+    if (chunk.trim()) {
+      // Save whatever was dictated so far (either into current object, or as the awaited object)
+      hadLiveCommitsRef.current = true;
+      const forceObj = awaitingNewObject;
+      onDictationFinished(chunk, forceObj ? { forceNewObject: true } : undefined);
+      setAwaitingNewObject(true);
+      onNotify('Назовите новый объект (стрелка, путь, мост…)');
+      return;
+    }
+
+    // Buffer was empty -> toggle awaitingNewObject cleanly
+    setAwaitingNewObject((prev) => {
+      const next = !prev;
+      onNotify(
+        next
+          ? 'Назовите новый объект (стрелка, путь, мост…)'
+          : 'Режим нового объекта отменён'
+      );
+      return next;
+    });
+  };
+
+  const handleDeleteWordDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const session = speechSessionRef.current;
+    if (!session) return;
+    stopDeleteHold();
+
+    if (session.deleteLastWord()) {
+      triggerHaptic(14, vibrationEnabled);
+    }
+
+    // Hold button to erase words continuously like a keyboard Backspace
+    deleteHoldTimeoutRef.current = window.setTimeout(() => {
+      deleteHoldIntervalRef.current = window.setInterval(() => {
+        const s = speechSessionRef.current;
+        if (!s || !s.deleteLastWord()) {
+          stopDeleteHold();
+          return;
+        }
+        triggerHaptic(10, vibrationEnabled);
+      }, 210);
+    }, 380);
+  };
+
   const handleStopDictation = () => {
     const session = speechSessionRef.current;
     if (!session) return;
@@ -465,7 +559,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     clearTimers();
     speechSessionRef.current = null;
     const finalSpokenText = session.stop();
+    const forceObj = awaitingNewObject;
+    const hadCommits = hadLiveCommitsRef.current;
+    hadLiveCommitsRef.current = false;
     setIsRecording(false);
+    setAwaitingNewObject(false);
     setConfirmCancel(false);
     setLiveConfirmed('');
     setLiveInterim('');
@@ -473,11 +571,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     playRecordBeep('stop', soundVolume, vibrationEnabled);
 
     if (!finalSpokenText.trim()) {
-      onNotify('Речь не распознана — попробуйте говорить чуть громче');
+      onNotify(
+        hadCommits
+          ? 'Диктовка завершена'
+          : 'Речь не распознана — попробуйте говорить чуть громче'
+      );
       return;
     }
 
-    onDictationFinished(finalSpokenText);
+    onDictationFinished(finalSpokenText, forceObj ? { forceNewObject: true } : undefined);
   };
 
   const handleCancelTap = () => {
@@ -496,7 +598,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       speechSessionRef.current.cancel();
       speechSessionRef.current = null;
     }
+    hadLiveCommitsRef.current = false;
     setIsRecording(false);
+    setAwaitingNewObject(false);
     setConfirmCancel(false);
     setElapsedSec(0);
     setLiveConfirmed('');
@@ -868,11 +972,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
         {/* LIVE STREAMING BIG-LETTER DICTATION BOX */}
         {isRecording && (
-          <section className="live-transcript-card">
+          <section className={`live-transcript-card ${awaitingNewObject ? 'awaiting-object' : ''}`}>
             <div className="focus-recording-head">
               <div className="rec-dot-label">
                 <span className="rec-dot" />
-                Сейчас записывается
+                {awaitingNewObject ? 'Назовите новый объект' : 'Сейчас записывается'}
               </div>
               <span className="rec-timer">{formatDuration(elapsedSec)}</span>
             </div>
@@ -885,18 +989,67 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 </>
               ) : (
                 <span className="live-placeholder">
-                  Говорите — слова появятся здесь крупными буквами...
+                  {awaitingNewObject
+                    ? 'Скажите название объекта (Стрелка 12, Путь 3, Мост…) и нажмите «+ Замечание»'
+                    : 'Говорите — слова появятся здесь крупными буквами...'}
                 </span>
               )}
             </div>
 
             <div className="live-hint">
-              Разделяйте замечания словом <strong>«следующее»</strong> или{' '}
-              <strong>«новая строка»</strong>
+              {awaitingNewObject ? (
+                <>
+                  Нажмите <strong>«+ Замечание»</strong>, чтобы зафиксировать название объекта, или
+                  продиктуйте сразу с замечанием
+                </>
+              ) : (
+                <>
+                  Кнопками ниже можно сразу переключить замечание, начать новый объект или стереть
+                  лишнее слово
+                </>
+              )}
             </div>
           </section>
         )}
       </div>
+
+      {/* LIVE DICTATION QUICK CONTROLS RIGHT UNDER THUMB (WITHOUT STOPPING MIC!) */}
+      {isRecording && (
+        <div className="live-controls-bar">
+          <button
+            type="button"
+            className="live-ctrl-btn primary"
+            onClick={handleLiveCommitRemark}
+          >
+            <Plus size={18} />
+            <span>{awaitingNewObject ? 'Создать' : 'Замечание'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`live-ctrl-btn ${awaitingNewObject ? 'active-obj' : ''}`}
+            onClick={handleLiveNewObject}
+          >
+            <FolderPlus size={18} />
+            <span>Новый объект</span>
+          </button>
+
+          <button
+            type="button"
+            className="live-ctrl-btn erase"
+            disabled={!hasLiveText}
+            onPointerDown={handleDeleteWordDown}
+            onPointerUp={stopDeleteHold}
+            onPointerCancel={stopDeleteHold}
+            onPointerLeave={stopDeleteHold}
+            onContextMenu={(e) => e.preventDefault()}
+            title="Нажмите, чтобы удалить последнее слово; удерживайте для быстрого удаления"
+          >
+            <Delete size={18} />
+            <span>Слово</span>
+          </button>
+        </div>
+      )}
 
       {/* SUMMARY BLOCK ANCHORED RIGHT ABOVE THE DICTATE BUTTON */}
       {!isRecording && summary.totalRemarks > 0 && (

@@ -5,8 +5,20 @@ export interface LiveSpeechCallbacks {
 }
 
 export interface LiveSpeechSession {
+  /** Stops dictation and returns remaining unspoken/unflushed text. */
   stop: () => string;
+  /** Cancels dictation immediately without returning text. */
   cancel: () => void;
+  /**
+   * Commits and clears the current live buffer WITHOUT turning off the microphone,
+   * seamlessly restarting the underlying recognizer so old results never echo back.
+   */
+  cutSegment: () => string;
+  /**
+   * Deletes the last recognized word from the live buffer immediately (supports rapid taps).
+   * Returns true if a word was removed, false if the buffer was already empty.
+   */
+  deleteLastWord: () => boolean;
 }
 
 interface BrowserSpeechRecognitionEvent {
@@ -46,9 +58,20 @@ export function isLiveSpeechSupported(): boolean {
 }
 
 /**
+ * Pure helper: removes the last word (and trailing punctuation) from live dictated text.
+ */
+export function removeLastWordFromText(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split(/\s+/);
+  parts.pop();
+  return parts.join(' ').replace(/[,;:\-–—]+$/, '').trim();
+}
+
+/**
  * Starts instant live Russian streaming speech recognition (Apple Speech on iOS Safari,
  * Google Speech on Android/Desktop Chrome). Auto-restarts seamlessly across mobile silence pauses
- * so inspectors can dictate continuously while walking, with words appearing live immediately.
+ * and supports mid-dictation segment splitting (+Замечание / +Объект) and word-by-word deletion.
  */
 export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSession | null {
   const Ctor = getSpeechRecognitionCtor();
@@ -63,9 +86,10 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
   let active = true;
   let recognition: BrowserSpeechRecognition | null = null;
   let restartTimer: number | null = null;
+  let deleteRestartTimer: number | null = null;
   let fatalError = false;
 
-  // Accumulated finalized chunks across auto-restarts
+  // Accumulated finalized chunks across auto-restarts / word edits
   let committedBeforeRestart = '';
   let currentSessionFinal = '';
   let currentInterim = '';
@@ -73,8 +97,58 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
   const getCombinedConfirmed = () =>
     [committedBeforeRestart, currentSessionFinal].filter(Boolean).join(' ').trim();
 
+  const getFullLiveText = () =>
+    [committedBeforeRestart, currentSessionFinal, currentInterim]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
   const emit = () => {
     callbacks.onLiveText(getCombinedConfirmed(), currentInterim.trim());
+  };
+
+  const clearPendingTimers = () => {
+    if (restartTimer) {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    if (deleteRestartTimer) {
+      window.clearTimeout(deleteRestartTimer);
+      deleteRestartTimer = null;
+    }
+  };
+
+  const teardownCurrentRecognizer = (mode: 'stop' | 'abort') => {
+    if (!recognition) return;
+    const old = recognition;
+    recognition = null;
+    old.onresult = null;
+    old.onerror = null;
+    old.onend = null;
+    try {
+      if (mode === 'abort') old.abort();
+      else old.stop();
+    } catch {
+      // ignore
+    }
+  };
+
+  const scheduleRespawn = (delayMs: number) => {
+    if (restartTimer) {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    restartTimer = window.setTimeout(() => {
+      restartTimer = null;
+      if (active && !fatalError) {
+        try {
+          spawn();
+        } catch {
+          active = false;
+          callbacks.onStoppedUnexpectedly?.();
+        }
+      }
+    }, delayMs);
   };
 
   const spawn = () => {
@@ -90,7 +164,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     currentInterim = '';
 
     rec.onresult = (ev) => {
-      if (!active) return;
+      if (!active || rec !== recognition) return;
       let finals = '';
       let interims = '';
 
@@ -112,7 +186,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     };
 
     rec.onerror = (ev) => {
-      if (!active) return;
+      if (!active || rec !== recognition) return;
       const err = ev.error || 'unknown';
 
       // Ignore harmless silence timeout — onend will auto-restart seamlessly
@@ -142,6 +216,9 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
     };
 
     rec.onend = () => {
+      if (rec !== recognition) return;
+      recognition = null;
+
       // Save whatever was recognized in this segment before mobile auto-stopped
       const segText = [currentSessionFinal, currentInterim].filter(Boolean).join(' ').trim();
       if (segText) {
@@ -155,16 +232,7 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
 
       if (active && !fatalError) {
         // Mobile Safari & Chrome stop on long pauses — transparently restart
-        restartTimer = window.setTimeout(() => {
-          if (active && !fatalError) {
-            try {
-              spawn();
-            } catch {
-              active = false;
-              callbacks.onStoppedUnexpectedly?.();
-            }
-          }
-        }, 160);
+        scheduleRespawn(160);
       }
     };
 
@@ -186,45 +254,61 @@ export function startLiveSpeech(callbacks: LiveSpeechCallbacks): LiveSpeechSessi
   return {
     stop: () => {
       active = false;
-      if (restartTimer) {
-        window.clearTimeout(restartTimer);
-        restartTimer = null;
-      }
-      const fullText = [committedBeforeRestart, currentSessionFinal, currentInterim]
-        .filter(Boolean)
-        .join(' ')
-        .trim();
-
-      if (recognition) {
-        recognition.onresult = null;
-        recognition.onerror = null;
-        recognition.onend = null;
-        try {
-          recognition.stop();
-        } catch {
-          // ignore
-        }
-        recognition = null;
-      }
+      clearPendingTimers();
+      const fullText = getFullLiveText();
+      teardownCurrentRecognizer('stop');
       return fullText;
     },
     cancel: () => {
       active = false;
-      if (restartTimer) {
-        window.clearTimeout(restartTimer);
-        restartTimer = null;
+      clearPendingTimers();
+      teardownCurrentRecognizer('abort');
+    },
+    cutSegment: () => {
+      if (!active) return '';
+      const fullText = getFullLiveText();
+      const hadActiveResults = Boolean(currentSessionFinal || currentInterim);
+
+      committedBeforeRestart = '';
+      currentSessionFinal = '';
+      currentInterim = '';
+      emit();
+
+      // Restart recognizer cleanly only if current recognition already holds results,
+      // so old ev.results won't reappear in the new remark
+      if (hadActiveResults) {
+        clearPendingTimers();
+        teardownCurrentRecognizer('abort');
+        scheduleRespawn(90);
       }
-      if (recognition) {
-        recognition.onresult = null;
-        recognition.onerror = null;
-        recognition.onend = null;
-        try {
-          recognition.abort();
-        } catch {
-          // ignore
+      return fullText;
+    },
+    deleteLastWord: () => {
+      if (!active) return false;
+      const fullText = getFullLiveText();
+      if (!fullText) return false;
+
+      const hadActiveResults = Boolean(currentSessionFinal || currentInterim);
+      committedBeforeRestart = removeLastWordFromText(fullText);
+      currentSessionFinal = '';
+      currentInterim = '';
+      emit();
+
+      // Debounce recognizer reset so rapid multi-taps erase words instantly without resurrecting deleted words
+      if (hadActiveResults || recognition) {
+        if (deleteRestartTimer) window.clearTimeout(deleteRestartTimer);
+        if (hadActiveResults) {
+          teardownCurrentRecognizer('abort');
         }
-        recognition = null;
+        deleteRestartTimer = window.setTimeout(() => {
+          deleteRestartTimer = null;
+          if (!active || fatalError) return;
+          if (!recognition) {
+            scheduleRespawn(40);
+          }
+        }, 220);
       }
+      return true;
     },
   };
 }

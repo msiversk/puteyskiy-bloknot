@@ -2811,3 +2811,66 @@ button {
   color: var(--text);
   margin-bottom: 3px;
 }
+
+/* ---------- LIVE DICTATION QUICK CONTROLS (+ЗАМЕЧАНИЕ / +ОБЪЕКТ / ⌫ СЛОВО) ---------- */
+.live-transcript-card.awaiting-object {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.live-controls-bar {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: 1.15fr 1.25fr 0.9fr;
+  gap: 8px;
+  padding: 8px 12px 6px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.live-ctrl-btn {
+  height: 48px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 8px;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 0.1s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.live-ctrl-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.live-ctrl-btn.primary {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.live-ctrl-btn.active-obj {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.live-ctrl-btn.erase {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.live-ctrl-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}

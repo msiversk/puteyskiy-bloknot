@@ -313,13 +313,26 @@ export const App: React.FC = () => {
   // ---------- INSTANT AUTOMATIC RAILWAY PARSING OF DICTATED TEXT ----------
 
   const handleDictationFinished = useCallback(
-    (rawText: string) => {
+    (rawText: string, options?: { forceNewObject?: boolean }) => {
       if (!activeNote) return;
 
       const segments = parseDictationToSegments(rawText, DEFAULT_RAILWAY_RULES, true);
       if (segments.length === 0) {
         notify('Речь не разобрана — попробуйте ещё раз');
         return;
+      }
+
+      if (options?.forceNewObject && segments.length > 0) {
+        if (segments[0].objectName) {
+          segments[0] = { ...segments[0], isExplicitSection: true };
+        } else if (segments[0].remarkText) {
+          segments[0] = {
+            ...segments[0],
+            objectName: segments[0].remarkText,
+            remarkText: '',
+            isExplicitSection: true,
+          };
+        }
       }
 
       const prevGroupsCopy = activeNote.groups.map((g) => ({
@@ -332,7 +345,14 @@ export const App: React.FC = () => {
       setUndoSnapshot({ noteId: activeNote.id, previousGroups: prevGroupsCopy });
 
       const addedCount = appended.addedRemarkIds.length;
-      notify(addedCount > 1 ? `Добавлено замечаний: ${addedCount}` : 'Замечание добавлено');
+      const addedGroups = appended.addedGroupIds.length;
+      if (addedCount > 1) {
+        notify(`Добавлено замечаний: ${addedCount}`);
+      } else if (addedCount === 1) {
+        notify('Замечание добавлено');
+      } else if (addedGroups > 0) {
+        notify('Добавлен новый объект');
+      }
     },
     [activeNote, handleUpdateNote, notify]
   );
