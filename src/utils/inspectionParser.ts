@@ -695,8 +695,11 @@ export function parseDictationToSegments(
     }
   );
 
-  // Strip any remaining pause markers inside a single continuous remark (e.g. short 3s gauge measurement pause)
-  marked = marked.replace(new RegExp(`\\s*${PAUSE_BOUNDARY_MARKER}+\\s*`, 'g'), ' ');
+  // Strip any remaining pause markers using HORIZONTAL whitespace only (never eat \n before @@REMARK@@ / @@OBJECT@@!)
+  marked = marked.replace(new RegExp(`[ \\t]*${PAUSE_BOUNDARY_MARKER}+[ \\t]*`, 'g'), ' ');
+
+  // Defense-in-depth: ensure any internal sentinel tag ALWAYS starts on its own line
+  marked = marked.replace(/([^\n])(@@(?:OBJECT|REMARK)@@)/g, '$1\n$2');
 
   const rawChunks = marked
     .split('\n')
@@ -706,18 +709,19 @@ export function parseDictationToSegments(
   const results: ParsedSegment[] = [];
 
   const pushExtracted = (bodyText: string, isExplicitObject: boolean) => {
-    if (!bodyText) return;
-    const extracted = extractLeadingObject(bodyText);
+    const cleanBody = bodyText.replace(/@@(?:OBJECT|REMARK)@@/g, '').trim();
+    if (!cleanBody) return;
+    const extracted = extractLeadingObject(cleanBody);
 
     if (isExplicitObject && !extracted.objectName) {
-      const sepMatch = bodyText.match(/^([^.:;—\n]+)(?:[.:;—]+\s*(.*))?$/);
-      const objName = formatObjectName(sepMatch ? sepMatch[1] : bodyText);
+      const sepMatch = cleanBody.match(/^([^.:;—\n]+)(?:[.:;—]+\s*(.*))?$/);
+      const objName = formatObjectName(sepMatch ? sepMatch[1] : cleanBody);
       const remText = polishRemarkText(sepMatch?.[2] || '');
       results.push({
         objectName: objName || null,
         objectType: inferObjectType(objName),
         isExplicitSection: true,
-        fullNormalizedText: polishRemarkText(bodyText),
+        fullNormalizedText: polishRemarkText(cleanBody),
         remarkText: remText,
         appliedTerms: corr.appliedTerms,
       });
@@ -728,7 +732,7 @@ export function parseDictationToSegments(
       objectName: extracted.objectName,
       objectType: extracted.objectType,
       isExplicitSection: isExplicitObject || extracted.isSection,
-      fullNormalizedText: polishRemarkText(bodyText),
+      fullNormalizedText: polishRemarkText(cleanBody),
       remarkText: extracted.remarkText,
       appliedTerms: corr.appliedTerms,
     });
@@ -740,7 +744,7 @@ export function parseDictationToSegments(
 
   for (const chunk of rawChunks) {
     const isExplicitObject = chunk.startsWith('@@OBJECT@@');
-    const body = chunk.replace(/^@@(OBJECT|REMARK)@@/, '').trim();
+    const body = chunk.replace(/@@(?:OBJECT|REMARK)@@/g, '').trim();
     pushExtracted(body, isExplicitObject);
   }
 

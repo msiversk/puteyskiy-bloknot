@@ -379,5 +379,25 @@ describe('inspectionParser', () => {
     expect(gaugePause).toHaveLength(1);
     expect(gaugePause[0].objectName).toBe('Стрелочный перевод №2');
     expect(gaugePause[0].remarkText).toBe('В стыке рамного рельса просадка 8 мм');
+
+    // Regression v2.6.1: pause marker immediately before "далее"/"дальше"/"новый объект" MUST NEVER leak @@REMARK@@ or @@OBJECT@@!
+    const pauseBeforeCmd = parseDictationToSegments(
+      `Стрелка 2 просадка 8 ${PAUSE_BOUNDARY_MARKER} далее боковой износ остряков пять ${PAUSE_BOUNDARY_MARKER} дальше провисы шпал`,
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gNoLeak } = appendSegmentsToGroups([], pauseBeforeCmd, 4000);
+    expect(gNoLeak).toHaveLength(1);
+    expect(gNoLeak[0].objectName).toBe('Стрелочный перевод №2');
+    expect(gNoLeak[0].remarks.map((r) => r.text)).toEqual([
+      'Просадка 8 мм',
+      'Боковой износ остряков 5 мм',
+      'Провисы шпал',
+    ]);
+    for (const r of gNoLeak[0].remarks) {
+      expect(r.text).not.toContain('@@');
+      expect(r.text).not.toContain('REMARK');
+      expect(r.text).not.toContain('OBJECT');
+    }
   });
 });
