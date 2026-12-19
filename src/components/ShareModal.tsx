@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
-import { Clock, Copy, FileText, Loader2, Share2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Clock, Copy, Download, FileText, Loader2, Share2, X } from 'lucide-react';
 import { getNoteDisplayTitle, NoteItem } from '../storage/db';
-import { exportNoteFile, formatNoteAsPlainText } from '../utils/exportNote';
+import {
+  exportNoteFile,
+  formatNoteAsPlainText,
+  triggerBlobDownload,
+  warmupExportDeps,
+} from '../utils/exportNote';
 
 interface ShareModalProps {
   note: NoteItem;
@@ -9,9 +14,22 @@ interface ShareModalProps {
   onNotify: (msg: string) => void;
 }
 
+interface PreparedFileState {
+  formatLabel: string;
+  file: File;
+  blob: Blob;
+  filename: string;
+}
+
 export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify }) => {
+  // Always OFF by default per user requirement
   const [includeTime, setIncludeTime] = useState(false);
   const [busyFormat, setBusyFormat] = useState<'pdf' | 'docx' | 'txt' | null>(null);
+  const [preparedFile, setPreparedFile] = useState<PreparedFileState | null>(null);
+
+  useEffect(() => {
+    warmupExportDeps();
+  }, []);
 
   const handleShareText = async () => {
     const text = formatNoteAsPlainText(note, { includeTime });
@@ -49,11 +67,24 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
 
   const handleExportFile = async (format: 'pdf' | 'docx' | 'txt') => {
     setBusyFormat(format);
+    setPreparedFile(null);
     try {
-      const mode = await exportNoteFile(note, format, { includeTime });
+      const result = await exportNoteFile(note, format, { includeTime });
+      if (result.status === 'cancelled') {
+        return;
+      }
+      if (result.status === 'needs-gesture' && result.file && result.blob && result.filename) {
+        setPreparedFile({
+          formatLabel: format.toUpperCase(),
+          file: result.file,
+          blob: result.blob,
+          filename: result.filename,
+        });
+        return;
+      }
       onNotify(
-        mode === 'shared'
-          ? `Файл ${format.toUpperCase()} готов к отправке`
+        result.status === 'shared'
+          ? `Файл ${format.toUpperCase()} отправлен`
           : `Файл ${format.toUpperCase()} сохранён`
       );
       onClose();
@@ -64,6 +95,33 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
     } finally {
       setBusyFormat(null);
     }
+  };
+
+  // Synchronous first-line navigator.share call for iOS Safari guaranteed Share Sheet
+  const handleTriggerPreparedShare = () => {
+    if (!preparedFile) return;
+    const { file, blob, filename, formatLabel } = preparedFile;
+    if (navigator.share) {
+      navigator
+        .share({ files: [file] })
+        .then(() => {
+          setPreparedFile(null);
+          onNotify(`Файл ${formatLabel} отправлен`);
+          onClose();
+        })
+        .catch((err) => {
+          if (err instanceof Error && err.name === 'AbortError') return;
+          triggerBlobDownload(blob, filename);
+          setPreparedFile(null);
+          onNotify(`Файл ${formatLabel} сохранён`);
+          onClose();
+        });
+      return;
+    }
+    triggerBlobDownload(blob, filename);
+    setPreparedFile(null);
+    onNotify(`Файл ${formatLabel} сохранён`);
+    onClose();
   };
 
   return (
@@ -84,6 +142,44 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
         </div>
 
         <div className="modal-body">
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+            {getNoteDisplayTitle(note)}
+          </div>
+
+          {preparedFile && (
+            <div className="card-box" style={{ borderColor: 'var(--accent)', background: 'var(--accent-soft)' }}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-text)' }}>
+                Файл {preparedFile.formatLabel} сформирован и готов к отправке
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ flex: 1, height: 44, fontSize: 14 }}
+                  onClick={handleTriggerPreparedShare}
+                >
+                  <Share2 size={17} />
+                  Открыть меню отправки
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 44, padding: '0 12px' }}
+                  onClick={() => {
+                    triggerBlobDownload(preparedFile.blob, preparedFile.filename);
+                    setPreparedFile(null);
+                    onNotify(`Файл ${preparedFile.formatLabel} сохранён`);
+                    onClose();
+                  }}
+                  title="Сохранить файл на телефон"
+                  aria-label="Сохранить файл на телефон"
+                >
+                  <Download size={17} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="card-box">
             <div className="toggle-row">
               <div className="toggle-text">
@@ -98,7 +194,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
               <button
                 type="button"
                 className={`switch ${includeTime ? 'on' : ''}`}
-                onClick={() => setIncludeTime((v) => !v)}
+                onClick={() => {
+                  setIncludeTime((v) => !v);
+                  setPreparedFile(null);
+                }}
                 aria-label="Включить время выявления"
               />
             </div>
@@ -116,7 +215,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
               </div>
               <div className="export-option-text">
                 <strong>Отправить текстом</strong>
-                <span>В Telegram, WhatsApp, почту или SMS</span>
+                <span>Выбор приложения и получателя через меню телефона</span>
               </div>
             </button>
 
@@ -146,7 +245,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
               </div>
               <div className="export-option-text">
                 <strong>Файл PDF (.pdf)</strong>
-                <span>Открывается на всех устройствах · ограничения и закрытия выделены цветом</span>
+                <span>Открывается везде · ограничения и закрытия выделены цветом</span>
               </div>
             </button>
 

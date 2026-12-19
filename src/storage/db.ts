@@ -32,18 +32,25 @@ export interface NoteItem {
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type FontSizeMode = 'normal' | 'large' | 'xlarge';
+export type KeepScreenAwakeMode = 'dictation' | 'editor';
 
 export interface AppSettings {
   fontSize: FontSizeMode;
   theme: ThemeMode;
   /** Start/stop chime volume 0..100, default 50 */
   soundVolume: number;
+  /** Haptic vibration feedback (Android / supported browsers), default true */
+  vibrationEnabled: boolean;
+  /** Keep phone screen awake during dictation only or throughout open inspection */
+  keepScreenAwake: KeepScreenAwakeMode;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 'large',
   theme: 'auto',
   soundVolume: 50,
+  vibrationEnabled: true,
+  keepScreenAwake: 'dictation',
 };
 
 export const EDIT_GRACE_PERIOD_MS = 5 * 60 * 1000; // 5 minutes
@@ -230,6 +237,14 @@ export async function loadSettings(): Promise<AppSettings> {
       typeof row.value.soundVolume === 'number'
         ? row.value.soundVolume
         : DEFAULT_SETTINGS.soundVolume,
+    vibrationEnabled:
+      typeof row.value.vibrationEnabled === 'boolean'
+        ? row.value.vibrationEnabled
+        : DEFAULT_SETTINGS.vibrationEnabled,
+    keepScreenAwake:
+      row.value.keepScreenAwake === 'editor' || row.value.keepScreenAwake === 'dictation'
+        ? row.value.keepScreenAwake
+        : DEFAULT_SETTINGS.keepScreenAwake,
   };
 }
 

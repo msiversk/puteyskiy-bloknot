@@ -1,21 +1,33 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ChevronDown,
   Database,
   HelpCircle,
+  Loader2,
+  Mic,
   Monitor,
   Moon,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Smartphone,
   Sun,
+  SunMedium,
   Type,
   Upload,
+  Vibrate,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { AppSettings, FontSizeMode, ThemeMode } from '../storage/db';
+import {
+  AppSettings,
+  FontSizeMode,
+  KeepScreenAwakeMode,
+  ThemeMode,
+} from '../storage/db';
 import { playRecordBeep, prepareBeepAudio } from '../utils/audio';
+import { APP_VERSION, checkForPwaUpdate } from '../utils/pwaUpdate';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -23,8 +35,22 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
+  onBeforeReload: () => void;
+  onNotify: (msg: string) => void;
   onClose: () => void;
 }
+
+type SectionId =
+  | 'guide'
+  | 'commands'
+  | 'font'
+  | 'theme'
+  | 'sound'
+  | 'vibration'
+  | 'awake'
+  | 'backup'
+  | 'install'
+  | 'version';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
@@ -32,9 +58,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onExportBackup,
   onImportBackup,
+  onBeforeReload,
+  onNotify,
   onClose,
 }) => {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  // All sections start collapsed; user can expand multiple sections independently
+  const [openSections, setOpenSections] = useState<Set<SectionId>>(() => new Set());
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusText, setUpdateStatusText] = useState<string | null>(null);
+
+  const toggleSection = (id: SectionId) => {
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const fontLabels: Record<FontSizeMode, string> = {
+    normal: 'Обычный',
+    large: 'Крупный',
+    xlarge: 'Очень крупный',
+  };
+
+  const themeLabels: Record<ThemeMode, string> = {
+    auto: 'Авто',
+    light: 'Светлая',
+    dark: 'Тёмная',
+  };
 
   const fontOptions: Array<{ id: FontSizeMode; label: string }> = [
     { id: 'normal', label: 'Обычный' },
@@ -48,9 +101,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'dark', label: 'Тёмная', icon: <Moon size={15} /> },
   ];
 
+  const awakeOptions: Array<{ id: KeepScreenAwakeMode; label: string }> = [
+    { id: 'dictation', label: 'Только при диктовке' },
+    { id: 'editor', label: 'Всегда в осмотре' },
+  ];
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatusText('Проверяем наличие новой версии…');
+    const result = await checkForPwaUpdate(onBeforeReload);
+    setCheckingUpdate(false);
+
+    if (result === 'updated') {
+      setUpdateStatusText('Обновление установлено, перезагружаем…');
+    } else if (result === 'up-to-date') {
+      setUpdateStatusText('Установлена самая свежая версия');
+      onNotify('Установлена самая свежая версия');
+    } else if (result === 'offline') {
+      setUpdateStatusText('Нет подключения к интернету');
+      onNotify('Для проверки обновлений нужен интернет');
+    } else if (result === 'unsupported') {
+      setUpdateStatusText('Проверка работает в установленной версии с сайта');
+    } else {
+      setUpdateStatusText('Не удалось проверить обновления, попробуйте позже');
+    }
+  };
+
+  const renderAccordionItem = (cfg: {
+    id: SectionId;
+    title: string;
+    badge: string;
+    icon: React.ReactNode;
+    iconBg: string;
+    children: React.ReactNode;
+  }) => {
+    const isOpen = openSections.has(cfg.id);
+    return (
+      <div className="tg-acc-item" key={cfg.id}>
+        <button
+          type="button"
+          className="tg-acc-trigger"
+          aria-expanded={isOpen}
+          onClick={() => toggleSection(cfg.id)}
+        >
+          <span className="tg-acc-left">
+            <span className="tg-set-icon" style={{ background: cfg.iconBg }}>
+              {cfg.icon}
+            </span>
+            <span className="tg-acc-title">{cfg.title}</span>
+          </span>
+          <span className="tg-acc-right">
+            <span className="tg-acc-badge">{cfg.badge}</span>
+            <ChevronDown
+              size={16}
+              className={`tg-acc-chevron ${isOpen ? 'open' : ''}`}
+            />
+          </span>
+        </button>
+        {isOpen && <div className="tg-acc-body">{cfg.children}</div>}
+      </div>
+    );
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-sheet tg-settings-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 className="modal-title">
             <Settings size={20} />
@@ -61,222 +176,388 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="modal-body">
-          {/* Clear step-by-step guide designed for all ages */}
-          <div className="card-box guide-card">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16 }}>
-              <HelpCircle size={18} style={{ color: 'var(--accent)' }} />
-              Как пользоваться приложением
-            </h4>
+        <div className="modal-body tg-settings-body">
+          {/* GROUP 1: GUIDE & VOICE COMMANDS */}
+          <div className="tg-settings-section">
+            <div className="tg-settings-label">Памятка и команды</div>
+            <div className="tg-settings-group">
+              {renderAccordionItem({
+                id: 'guide',
+                title: 'Как пользоваться приложением',
+                badge: 'Памятка',
+                icon: <HelpCircle size={16} />,
+                iconBg: '#007aff',
+                children: (
+                  <ol className="guide-steps">
+                    <li>
+                      <strong>Создайте осмотр:</strong> нажмите кнопку{' '}
+                      <strong>«+ Новый осмотр»</strong> внизу. Сверху можно сразу вписать название
+                      участка — если оставить пустым, подставится сегодняшняя дата.
+                    </li>
+                    <li>
+                      <strong>Нажмите «Диктовать» и говорите:</strong> слова сразу появятся на
+                      экране крупными буквами. Приложение само исправит путейские термины (ПШ, ПШВ,
+                      ПК, км, ДКР, СП, ИССО), пронумерует строки и выделит ограничения и закрытия
+                      цветом.
+                    </li>
+                    <li>
+                      <strong>Правка и «Документ»:</strong> нажмите на любую строку, чтобы
+                      поправить, выделить или удалить её. Кнопка <strong>«Документ»</strong> вверху
+                      покажет весь осмотр целиком ровно в том виде, в каком он уйдёт получателю — и
+                      прямо там можно внести любые правки.
+                    </li>
+                    <li>
+                      <strong>Жесты в списке и внутри осмотра:</strong> в списке{' '}
+                      <strong>свайп влево</strong> или <strong>удержание пальцем</strong> открывают
+                      «Закрепить», «Поделиться» и «Удалить». Нажатие по выделенному осмотру сразу
+                      открывает его. Внутри осмотра <strong>свайп вправо</strong> возвращает в
+                      список.
+                    </li>
+                  </ol>
+                ),
+              })}
 
-            <ol className="guide-steps">
-              <li>
-                <strong>Создайте осмотр:</strong> нажмите большую оранжевую кнопку{' '}
-                <strong>«+ Новая заметка»</strong>. Сверху можно сразу написать название (например,
-                станцию или перегон) — если оставить пустым, подставится сегодняшняя дата.
-              </li>
-              <li>
-                <strong>Нажмите «Диктовать» и говорите:</strong> слова сразу появятся на экране
-                крупными буквами. Чтобы перейти к следующему замечанию, скажите{' '}
-                <strong>«следующее»</strong> или <strong>«новая строка»</strong>. Если назовёте{' '}
-                <strong>«Стрелка 5»</strong>, <strong>«Перегон»</strong>,{' '}
-                <strong>«Станция»</strong>, <strong>«Мост 2042 км»</strong> или{' '}
-                <strong>«Путь №3»</strong> — программа сама создаст отдельный блок.
-              </li>
-              <li>
-                <strong>Нажмите «Остановить»:</strong> приложение само исправит путейские термины
-                (ПШ, ПШВ, ПК, км, ДКР, СП и др.), пронумерует замечания, выделит ограничения и
-                закрытия цветом и посчитает итог внизу. Если фраза записалась неточно — нажмите{' '}
-                <strong>«Отменить»</strong> рядом с кнопкой диктовки.
-              </li>
-              <li>
-                <strong>Правка и выделение:</strong> нажмите на любую строку, чтобы поправить текст
-                вручную, выделить её цветом или удалить. Удерживайте заголовок блока пальцем, чтобы
-                выделить весь объект.
-              </li>
-              <li>
-                <strong>Единый документ и отправка:</strong> нажмите <strong>«Документ»</strong>{' '}
-                вверху, чтобы сразу увидеть весь осмотр целиком ровно в том виде, в каком он уйдёт
-                получателю, и при желании поправить любую строчку прямо там. Для отправки нажмите{' '}
-                <strong>«Поделиться»</strong> (текст, <strong>PDF</strong>, <strong>Word</strong>{' '}
-                или <strong>TXT</strong>). В главном списке можно <strong>удержать пальцем</strong>{' '}
-                по нужному осмотру, чтобы сразу поделиться им, а внутри осмотра{' '}
-                <strong>свайп вправо</strong> возвращает в главное меню.
-              </li>
-            </ol>
-          </div>
-
-          {/* Font size selector */}
-          <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Type size={17} />
-              Размер шрифта
-            </h4>
-            <div className="segmented" role="radiogroup" aria-label="Размер шрифта">
-              {fontOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`segmented-btn ${settings.fontSize === opt.id ? 'active' : ''}`}
-                  onClick={() => onUpdateSettings({ fontSize: opt.id })}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              {renderAccordionItem({
+                id: 'commands',
+                title: 'Голосовые команды',
+                badge: 'Шпаргалка',
+                icon: <Mic size={16} />,
+                iconBg: '#ea580c',
+                children: (
+                  <div className="cmd-cheat-list">
+                    <div className="cmd-cheat-row">
+                      <strong>Новое замечание:</strong> скажите{' '}
+                      <span className="cmd-pill">следующее</span>,{' '}
+                      <span className="cmd-pill">новая строка</span> или{' '}
+                      <span className="cmd-pill">далее</span> — начнётся следующий пункт.
+                    </div>
+                    <div className="cmd-cheat-row">
+                      <strong>Новый объект:</strong> просто назовите{' '}
+                      <span className="cmd-pill">Стрелка 5</span>,{' '}
+                      <span className="cmd-pill">Путь №3</span>,{' '}
+                      <span className="cmd-pill">Перегон …</span>,{' '}
+                      <span className="cmd-pill">Станция …</span>,{' '}
+                      <span className="cmd-pill">Мост 2045 км</span> или{' '}
+                      <span className="cmd-pill">220 км ПК 8</span>.
+                    </div>
+                    <div className="cmd-cheat-row">
+                      <strong>Выделение цветом:</strong>{' '}
+                      <span className="cmd-pill odr">ограничение / ОДР</span> выделится оранжевым,{' '}
+                      <span className="cmd-pill closure">закрытие</span> — красным и попадёт в итог.
+                    </div>
+                    <div className="cmd-example-box">
+                      <div className="cmd-example-title">Пример диктовки:</div>
+                      <div>
+                        «Стрелка 5, ослабли болты в корне остряка, <strong>следующее</strong>,
+                        уширение 6 мм, ограничение 40»
+                      </div>
+                    </div>
+                    <div className="tg-acc-hint">
+                      Если на перегоне пропала связь — откройте внутри осмотра меню{' '}
+                      <strong>⋮ → Диктовка с клавиатуры (офлайн)</strong>.
+                    </div>
+                  </div>
+                ),
+              })}
             </div>
           </div>
 
-          {/* Theme selector */}
-          <div className="card-box">
-            <h4>Тема экрана</h4>
-            <div className="segmented" role="radiogroup" aria-label="Выбор темы">
-              {themeOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`segmented-btn ${settings.theme === opt.id ? 'active' : ''}`}
-                  onClick={() => onUpdateSettings({ theme: opt.id })}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              ))}
+          {/* GROUP 2: DISPLAY, SOUND & FIELD WORK */}
+          <div className="tg-settings-section">
+            <div className="tg-settings-label">Экран, звук и работа в поле</div>
+            <div className="tg-settings-group">
+              {renderAccordionItem({
+                id: 'font',
+                title: 'Размер шрифта',
+                badge: fontLabels[settings.fontSize],
+                icon: <Type size={16} />,
+                iconBg: '#5856d6',
+                children: (
+                  <div className="segmented" role="radiogroup" aria-label="Размер шрифта">
+                    {fontOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`segmented-btn ${settings.fontSize === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateSettings({ fontSize: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                ),
+              })}
+
+              {renderAccordionItem({
+                id: 'theme',
+                title: 'Тема экрана',
+                badge: themeLabels[settings.theme],
+                icon: <Sun size={16} />,
+                iconBg: '#0ea5e9',
+                children: (
+                  <div className="segmented" role="radiogroup" aria-label="Выбор темы">
+                    {themeOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`segmented-btn ${settings.theme === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateSettings({ theme: opt.id })}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ),
+              })}
+
+              {renderAccordionItem({
+                id: 'sound',
+                title: 'Звук сигнала старт / стоп',
+                badge: settings.soundVolume === 0 ? 'Выкл' : `${settings.soundVolume}%`,
+                icon: settings.soundVolume > 0 ? <Volume2 size={16} /> : <VolumeX size={16} />,
+                iconBg: '#ff3b30',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div className="slider-row">
+                      <input
+                        type="range"
+                        className="volume-slider"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={settings.soundVolume}
+                        onChange={(e) =>
+                          onUpdateSettings({ soundVolume: Number(e.target.value) })
+                        }
+                        aria-label="Громкость сигнала записи"
+                      />
+                      <button
+                        type="button"
+                        className="mini-btn accent"
+                        style={{ height: 36, padding: '0 12px' }}
+                        onClick={() => {
+                          prepareBeepAudio();
+                          playRecordBeep(
+                            'start',
+                            settings.soundVolume,
+                            settings.vibrationEnabled
+                          );
+                        }}
+                        disabled={settings.soundVolume === 0}
+                      >
+                        Проверить
+                      </button>
+                    </div>
+                    <div className="tg-acc-hint">
+                      Короткий звуковой сигнал при нажатии «Диктовать» и двойной — при остановке.
+                    </div>
+                  </div>
+                ),
+              })}
+
+              {renderAccordionItem({
+                id: 'vibration',
+                title: 'Вибрация',
+                badge: settings.vibrationEnabled ? 'Вкл' : 'Выкл',
+                icon: <Vibrate size={16} />,
+                iconBg: '#af52de',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div className="toggle-row">
+                      <div className="toggle-text">
+                        <strong>Виброотклик</strong>
+                        <span>Короткая вибрация при старте/стопе диктовки и удержании</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`switch ${settings.vibrationEnabled ? 'on' : ''}`}
+                        onClick={() =>
+                          onUpdateSettings({ vibrationEnabled: !settings.vibrationEnabled })
+                        }
+                        aria-label="Вибрация"
+                      />
+                    </div>
+                    <div className="tg-acc-hint">
+                      Работает на Android; на iPhone браузер Safari ограничивает вибрацию.
+                    </div>
+                  </div>
+                ),
+              })}
+
+              {renderAccordionItem({
+                id: 'awake',
+                title: 'Не гасить экран',
+                badge: settings.keepScreenAwake === 'editor' ? 'В осмотре' : 'При диктовке',
+                icon: <SunMedium size={16} />,
+                iconBg: '#f59e0b',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div className="segmented cols-2" role="radiogroup" aria-label="Не гасить экран">
+                      {awakeOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`segmented-btn ${
+                            settings.keepScreenAwake === opt.id ? 'active' : ''
+                          }`}
+                          onClick={() => onUpdateSettings({ keepScreenAwake: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="tg-acc-hint">
+                      В режиме «Всегда в осмотре» экран не заблокируется между замерами шаблоном
+                      ПШ (чуть быстрее расходует заряд на морозе).
+                    </div>
+                  </div>
+                ),
+              })}
             </div>
           </div>
 
-          {/* Sound signal volume */}
-          <div className="card-box">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                {settings.soundVolume > 0 ? <Volume2 size={17} /> : <VolumeX size={17} />}
-                Громкость сигнала старт / стоп
-              </h4>
-              <strong style={{ fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>
-                {settings.soundVolume === 0 ? 'Выкл' : `${settings.soundVolume}%`}
-              </strong>
-            </div>
+          {/* GROUP 3: DATA, INSTALL GUIDE (ALWAYS COLLAPSED AT BOTTOM) & VERSION */}
+          <div className="tg-settings-section">
+            <div className="tg-settings-label">Данные и приложение</div>
+            <div className="tg-settings-group">
+              {renderAccordionItem({
+                id: 'backup',
+                title: 'Резервная копия осмотров',
+                badge: `${notesCount} осм.`,
+                icon: <Database size={16} />,
+                iconBg: '#34c759',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div className="tg-acc-hint">
+                      Сохраните все свои осмотры в файл на телефон, чтобы не потерять записи при
+                      смене телефона или очистке памяти.
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ flex: 1, height: 42 }}
+                        onClick={onExportBackup}
+                      >
+                        <ShieldCheck size={17} />
+                        Сохранить копию
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ flex: 1, height: 42 }}
+                        onClick={() => backupInputRef.current?.click()}
+                      >
+                        <Upload size={17} />
+                        Восстановить
+                      </button>
+                      <input
+                        ref={backupInputRef}
+                        type="file"
+                        accept="application/json"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) onImportBackup(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+                  </div>
+                ),
+              })}
 
-            <div className="slider-row">
-              <input
-                type="range"
-                className="volume-slider"
-                min={0}
-                max={100}
-                step={5}
-                value={settings.soundVolume}
-                onChange={(e) => onUpdateSettings({ soundVolume: Number(e.target.value) })}
-                aria-label="Громкость сигнала записи"
-              />
-              <button
-                type="button"
-                className="mini-btn accent"
-                style={{ height: 36, padding: '0 12px' }}
-                onClick={() => {
-                  prepareBeepAudio();
-                  playRecordBeep('start', settings.soundVolume);
-                }}
-                disabled={settings.soundVolume === 0}
-              >
-                Проверить
-              </button>
-            </div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              Короткий звуковой сигнал при нажатии «Диктовать» и двойной — при остановке.
-            </div>
-          </div>
+              {renderAccordionItem({
+                id: 'install',
+                title: 'Как установить на экран телефона',
+                badge: 'iPhone / Android',
+                icon: <Smartphone size={16} />,
+                iconBg: '#64748b',
+                children: (
+                  <div className="install-guide-block">
+                    <div className="install-platform-title">На iPhone (через браузер Safari):</div>
+                    <ol className="guide-steps">
+                      <li>
+                        Откройте ссылку на это приложение именно в <strong>Safari</strong> (синий
+                        значок компаса). Если ссылка открылась внутри Telegram или WhatsApp —
+                        нажмите значок компаса в правом нижнем углу.
+                      </li>
+                      <li>
+                        В самом низу экрана по центру нажмите <strong>«Поделиться»</strong> —
+                        значок квадрата со стрелкой вверх.
+                      </li>
+                      <li>
+                        Пролистайте меню вниз и выберите <strong>«На экран „Домой“»</strong>.
+                      </li>
+                      <li>
+                        Нажмите <strong>«Добавить»</strong> — на экране появится иконка{' '}
+                        <strong>«ПШ-Блокнот»</strong>.
+                      </li>
+                    </ol>
 
-          {/* Full Journal Backup */}
-          <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Database size={17} />
-              Резервная копия осмотров ({notesCount})
-            </h4>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-              Сохраните все свои осмотры в файл на телефон, чтобы не потерять записи при смене
-              телефона или очистке памяти.
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ flex: 1, height: 44 }}
-                onClick={onExportBackup}
-              >
-                <ShieldCheck size={17} />
-                Сохранить копию
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ flex: 1, height: 44 }}
-                onClick={() => backupInputRef.current?.click()}
-              >
-                <Upload size={17} />
-                Восстановить
-              </button>
-              <input
-                ref={backupInputRef}
-                type="file"
-                accept="application/json"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onImportBackup(f);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-          </div>
+                    <div className="install-platform-title" style={{ marginTop: 12 }}>
+                      На Android (через браузер Chrome):
+                    </div>
+                    <ol className="guide-steps">
+                      <li>
+                        Откройте ссылку на приложение в <strong>Google Chrome</strong>.
+                      </li>
+                      <li>
+                        В правом верхнем углу нажмите на <strong>три точки (⋮)</strong>.
+                      </li>
+                      <li>
+                        Выберите <strong>«Установить приложение»</strong> или{' '}
+                        <strong>«Добавить на главный экран»</strong> и подтвердите.
+                      </li>
+                    </ol>
+                  </div>
+                ),
+              })}
 
-          {/* Detailed, beginner-friendly installation guide for iPhone and Android */}
-          <div className="card-box">
-            <h4 style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16 }}>
-              <Smartphone size={18} style={{ color: 'var(--accent)' }} />
-              Как установить иконку на экран телефона
-            </h4>
-
-            <div className="install-guide-block">
-              <div className="install-platform-title">На iPhone (через браузер Safari):</div>
-              <ol className="guide-steps">
-                <li>
-                  Откройте ссылку на это приложение именно в <strong>Safari</strong> (синий значок
-                  компаса). Если ссылка открылась внутри Telegram или WhatsApp — нажмите значок
-                  компаса в правом нижнем углу, чтобы перейти в Safari.
-                </li>
-                <li>
-                  В самом низу экрана по центру нажмите кнопку <strong>«Поделиться»</strong> — это
-                  значок <strong>квадрата со стрелкой вверх</strong>.
-                </li>
-                <li>
-                  Пролистайте открывшееся меню немного вниз и нажмите строку{' '}
-                  <strong>«На экран „Домой“»</strong> (значок плюса в квадрате).
-                </li>
-                <li>
-                  В правом верхнем углу нажмите синюю кнопку <strong>«Добавить»</strong>. На рабочем
-                  столе iPhone появится иконка <strong>«ПШ-Блокнот»</strong> — открывайте
-                  приложение с неё.
-                </li>
-              </ol>
-
-              <div className="install-platform-title" style={{ marginTop: 12 }}>
-                На Android (через браузер Chrome):
-              </div>
-              <ol className="guide-steps">
-                <li>
-                  Откройте ссылку на приложение в браузере <strong>Google Chrome</strong>.
-                </li>
-                <li>
-                  В правом верхнем углу экрана нажмите на <strong>три вертикальные точки (⋮)</strong>.
-                </li>
-                <li>
-                  В меню выберите <strong>«Установить приложение»</strong> или{' '}
-                  <strong>«Добавить на главный экран»</strong>.
-                </li>
-                <li>
-                  Подтвердите нажатием <strong>«Установить» / «Добавить»</strong> — иконка появится
-                  на экране телефона рядом с остальными программами.
-                </li>
-              </ol>
+              {renderAccordionItem({
+                id: 'version',
+                title: 'Версия и обновления',
+                badge: `v${APP_VERSION}`,
+                icon: <RefreshCw size={16} />,
+                iconBg: '#2aabee',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                        Установлена версия <strong>{APP_VERSION}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ height: 38, padding: '0 14px', fontSize: 13 }}
+                        disabled={checkingUpdate}
+                        onClick={handleCheckUpdate}
+                      >
+                        {checkingUpdate ? (
+                          <Loader2 size={15} className="spin" />
+                        ) : (
+                          <RefreshCw size={15} />
+                        )}
+                        Проверить обновления
+                      </button>
+                    </div>
+                    {updateStatusText && (
+                      <div className="tg-acc-hint" style={{ color: 'var(--text-secondary)' }}>
+                        {updateStatusText}
+                      </div>
+                    )}
+                  </div>
+                ),
+              })}
             </div>
           </div>
         </div>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { EDIT_GRACE_PERIOD_MS, InspectionRemark, updateRemarkWithGrace } from './db';
+import {
+  DEFAULT_SETTINGS,
+  EDIT_GRACE_PERIOD_MS,
+  InspectionRemark,
+  updateRemarkWithGrace,
+} from './db';
 
 describe('updateRemarkWithGrace (5-minute edit rule)', () => {
   const baseRemark: InspectionRemark = {
@@ -23,5 +28,15 @@ describe('updateRemarkWithGrace (5-minute edit rule)', () => {
     const updated = updateRemarkWithGrace(baseRemark, 'Просадка 14 мм', editTime);
     expect(updated.text).toBe('Просадка 14 мм');
     expect(updated.editedAt).toBe(editTime);
+  });
+
+  it('defines sensible default settings for field work', () => {
+    expect(DEFAULT_SETTINGS).toEqual({
+      fontSize: 'large',
+      theme: 'auto',
+      soundVolume: 50,
+      vibrationEnabled: true,
+      keepScreenAwake: 'dictation',
+    });
   });
 });

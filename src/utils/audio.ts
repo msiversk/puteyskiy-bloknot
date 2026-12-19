@@ -1,3 +1,5 @@
+import { triggerHaptic } from './haptics';
+
 function getAudioContextCtor(): typeof AudioContext {
   return (
     window.AudioContext ||
@@ -34,16 +36,14 @@ export function prepareBeepAudio(): void {
  * Plays a short start/stop confirmation chime (plus Android haptic tap).
  * Volume is 0..100 (default 50). 0 = muted.
  */
-export function playRecordBeep(kind: 'start' | 'stop', volumePercent: number): void {
+export function playRecordBeep(
+  kind: 'start' | 'stop',
+  volumePercent: number,
+  vibrationEnabled = true
+): void {
   const clamped = Math.max(0, Math.min(100, volumePercent));
 
-  if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-    try {
-      navigator.vibrate(kind === 'start' ? 35 : [25, 45, 25]);
-    } catch {
-      // Ignore iOS / unsupported vibrate
-    }
-  }
+  triggerHaptic(kind === 'start' ? 35 : [25, 45, 25], vibrationEnabled);
 
   if (clamped <= 0) return;
 

@@ -438,47 +438,83 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   return Packer.toBlob(doc);
 }
 
+// ---------- BACKGROUND WARMUP FOR INSTANT iOS SHARE SHEET ----------
+
+let warmupStarted = false;
+
+/**
+ * Preloads jsPDF, Cyrillic Roboto fonts, and docx module when ShareModal opens
+ * so clicking PDF/DOCX stays within iOS Safari's transient user-activation window.
+ */
+export function warmupExportDeps(): void {
+  if (warmupStarted) return;
+  warmupStarted = true;
+  void import('jspdf').catch(() => {});
+  void loadPdfCyrillicFonts().catch(() => {});
+  void import('docx').catch(() => {});
+}
+
 // ---------- UNIFIED SHARE / DOWNLOAD ----------
 
-export async function shareOrDownloadFile(
-  blob: Blob,
-  filename: string,
-  mimeType: string,
-  title: string
-): Promise<'shared' | 'downloaded'> {
-  if (typeof navigator !== 'undefined' && 'share' in navigator && 'canShare' in navigator) {
-    try {
-      const file = new File([blob], filename, { type: mimeType });
-      if (navigator.canShare({ files: [file] })) {
-        await navigator.share({ title, files: [file] });
-        return 'shared';
-      }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        return 'shared';
-      }
-    }
-  }
+export interface ShareFileResult {
+  status: 'shared' | 'downloaded' | 'cancelled' | 'needs-gesture';
+  file?: File;
+  blob?: Blob;
+  filename?: string;
+}
 
+export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
   a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return 'downloaded';
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export async function shareOrDownloadFile(
+  blob: Blob,
+  filename: string,
+  mimeType: string
+): Promise<ShareFileResult> {
+  if (typeof navigator !== 'undefined' && 'share' in navigator && 'canShare' in navigator) {
+    const file = new File([blob], filename, { type: mimeType });
+    let canShareFile = false;
+    try {
+      canShareFile = navigator.canShare({ files: [file] });
+    } catch {
+      canShareFile = false;
+    }
+
+    if (canShareFile) {
+      try {
+        await navigator.share({ files: [file] });
+        return { status: 'shared' };
+      } catch (err) {
+        if (err instanceof Error) {
+          if (err.name === 'AbortError') {
+            return { status: 'cancelled' };
+          }
+          if (err.name === 'NotAllowedError') {
+            return { status: 'needs-gesture', file, blob, filename };
+          }
+        }
+      }
+    }
+  }
+
+  triggerBlobDownload(blob, filename);
+  return { status: 'downloaded', blob, filename };
 }
 
 export async function exportNoteFile(
   note: NoteItem,
   format: 'pdf' | 'docx' | 'txt',
   options: ExportOptions
-): Promise<'shared' | 'downloaded'> {
-  const title = getNoteDisplayTitle(note);
-
+): Promise<ShareFileResult> {
   if (format === 'txt') {
     const blob = buildTxtBlob(note, options);
-    return shareOrDownloadFile(blob, makeSafeFilename(note, 'txt'), 'text/plain', title);
+    return shareOrDownloadFile(blob, makeSafeFilename(note, 'txt'), 'text/plain');
   }
 
   if (format === 'docx') {
@@ -486,11 +522,10 @@ export async function exportNoteFile(
     return shareOrDownloadFile(
       blob,
       makeSafeFilename(note, 'docx'),
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      title
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     );
   }
 
   const blob = await buildPdfBlob(note, options);
-  return shareOrDownloadFile(blob, makeSafeFilename(note, 'pdf'), 'application/pdf', title);
+  return shareOrDownloadFile(blob, makeSafeFilename(note, 'pdf'), 'application/pdf');
 }

@@ -21,10 +21,12 @@ import {
   generateId,
   InspectionGroup,
   InspectionRemark,
+  KeepScreenAwakeMode,
   NoteItem,
   updateRemarkWithGrace,
 } from '../storage/db';
 import { formatDuration, playRecordBeep, prepareBeepAudio } from '../utils/audio';
+import { triggerHaptic } from '../utils/haptics';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
@@ -42,12 +44,15 @@ export interface UndoSnapshot {
 interface NoteEditorProps {
   note: NoteItem;
   autoFocusTitle?: boolean;
+  isEditorVisible: boolean;
   fontSize: FontSizeMode;
   soundVolume: number;
+  vibrationEnabled: boolean;
+  keepScreenAwake: KeepScreenAwakeMode;
   undoSnapshot: UndoSnapshot | null;
   onBack: () => void;
   onUpdateNote: (patch: Partial<NoteItem>) => void;
-  onDeleteNote: () => void;
+  onRequestDeleteNote: () => void;
   onDictationFinished: (rawText: string) => void;
   onUndoLastDictation: () => void;
   onOpenShare: () => void;
@@ -109,12 +114,15 @@ const AutoTextarea: React.FC<{
 export const NoteEditor: React.FC<NoteEditorProps> = ({
   note,
   autoFocusTitle,
+  isEditorVisible,
   fontSize,
   soundVolume,
+  vibrationEnabled,
+  keepScreenAwake,
   undoSnapshot,
   onBack,
   onUpdateNote,
-  onDeleteNote,
+  onRequestDeleteNote,
   onDictationFinished,
   onUndoLastDictation,
   onOpenShare,
@@ -197,11 +205,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
-  // Keep screen awake automatically while dictating
-  useEffect(() => {
-    const release = useScreenWakeLock(isRecording);
-    return () => release();
-  }, [isRecording]);
+  // Keep screen awake during dictation OR throughout the whole visible inspection
+  useScreenWakeLock(isRecording || (keepScreenAwake === 'editor' && isEditorVisible));
 
   useEffect(() => {
     if (autoFocusTitle && !note.title && titleInputRef.current) {
@@ -251,15 +256,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate(20);
-        } catch {
-          // ignore
-        }
-      }
+      triggerHaptic(20, vibrationEnabled);
       onTrigger();
-    }, 480);
+    }, 520);
   };
 
   const moveLongPress = (e: React.PointerEvent) => {
@@ -420,7 +419,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setLiveConfirmed('');
     setLiveInterim('');
 
-    playRecordBeep('start', soundVolume);
+    playRecordBeep('start', soundVolume, vibrationEnabled);
 
     const session = startLiveSpeech({
       onLiveText: (confirmed, interim) => {
@@ -471,7 +470,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setLiveConfirmed('');
     setLiveInterim('');
 
-    playRecordBeep('stop', soundVolume);
+    playRecordBeep('stop', soundVolume, vibrationEnabled);
 
     if (!finalSpokenText.trim()) {
       onNotify('Речь не распознана — попробуйте говорить чуть громче');
@@ -550,7 +549,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           style={{ paddingLeft: 2, flexShrink: 0 }}
         >
           <ChevronLeft size={22} />
-          <span>Заметки</span>
+          <span>Осмотры</span>
         </button>
 
         <div className="icon-actions" style={{ marginLeft: 'auto', flexShrink: 0 }}>
@@ -615,13 +614,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               className="overflow-item danger"
               onClick={() => {
                 setOverflowOpen(false);
-                if (window.confirm('Удалить эту заметку осмотра?')) {
-                  onDeleteNote();
-                }
+                onRequestDeleteNote();
               }}
             >
               <Trash2 size={16} />
-              Удалить заметку
+              Удалить осмотр
             </button>
           </div>
         )}
@@ -643,7 +640,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         )}
 
         <article className={`doc-sheet ${isRecording ? 'is-recording' : ''}`}>
-          {/* DOCUMENT HEADER: TITLE & DATE */}
+          {/* DOCUMENT HEADER: COMPACT TITLE & DATE (COUNTERS LIVE IN BOTTOM DOCK — NO DUPLICATION) */}
           {!isRecording && (
             <div className="doc-sheet-header">
               <input
@@ -654,16 +651,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 placeholder={datePlaceholder}
               />
               <div className="editor-status-row">
-                <span>Дата: {dateLabel}</span>
-                <div className="editor-badges">
-                  <span className="stat-chip">Замечаний: {summary.totalRemarks}</span>
-                  {summary.restrictionsCount > 0 && (
-                    <span className="stat-chip restriction">Огр/ОДР: {summary.restrictionsCount}</span>
-                  )}
-                  {summary.closuresCount > 0 && (
-                    <span className="stat-chip alert">Закр: {summary.closuresCount}</span>
-                  )}
-                </div>
+                <span>Дата осмотра: {dateLabel}</span>
               </div>
             </div>
           )}

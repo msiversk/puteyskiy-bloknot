@@ -28,6 +28,7 @@ import {
 } from './utils/inspectionParser';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
 import { NoteListItem } from './components/NoteListItem';
+import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -47,9 +48,14 @@ export const App: React.FC = () => {
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
   const [openModal, setOpenModal] = useState<'settings' | 'share' | null>(null);
   const [shareNoteId, setShareNoteId] = useState<string | null>(null);
+  const [deleteConfirmNoteId, setDeleteConfirmNoteId] = useState<string | null>(null);
   const [selectedListNoteId, setSelectedListNoteId] = useState<string | null>(null);
+  const [swipedListNoteId, setSwipedListNoteId] = useState<string | null>(null);
   const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
   const openTimerRef = useRef<number | null>(null);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 860px)').matches : false
+  );
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -87,6 +93,21 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 860px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
+    setIsDesktopViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -327,34 +348,27 @@ export const App: React.FC = () => {
     <div
       className={`app-shell font-${settings.fontSize} ${mobileEditorOpen ? 'mobile-editor-open' : ''}`}
     >
-      {/* LEFT SIDEBAR: NOTES LIST */}
+      {/* LEFT SIDEBAR: CLEAN TELEGRAM-STYLE INSPECTIONS LIST */}
       <aside className="sidebar">
-        <header className="topbar">
-          <div className="brand">
-            <div className="brand-badge">ПШ</div>
-            <div className="brand-text">
-              <div className="brand-title">Путейский Блокнот</div>
-              <div className="brand-sub">Осмотр пути и ИССО</div>
-            </div>
-          </div>
+        <header className="topbar tg-topbar">
+          <div className="tg-brand-title">Путейский Блокнот</div>
 
           <button
-            className="icon-btn"
+            className="icon-btn tg-settings-btn"
             onClick={() => setOpenModal('settings')}
-            title="Настройки и инструкция"
-            aria-label="Настройки и инструкция"
+            title="Настройки и памятка"
+            aria-label="Настройки и памятка"
           >
-            <Settings size={20} />
-            <span style={{ fontSize: 13 }}>Настройки</span>
+            <Settings size={21} />
           </button>
         </header>
 
         {/* Search notes */}
-        <div className="search-wrap">
-          <Search size={16} className="search-icon" />
+        <div className="search-wrap tg-search-wrap">
+          <Search size={15} className="search-icon" />
           <input
-            className="search-input"
-            placeholder="Поиск по осмотрам…"
+            className="search-input tg-search-input"
+            placeholder="Поиск по осмотрам и участкам…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -371,9 +385,13 @@ export const App: React.FC = () => {
 
         {/* Notes list */}
         <div
-          className="notes-list"
+          className="notes-list tg-notes-list"
+          onScroll={() => {
+            if (swipedListNoteId) setSwipedListNoteId(null);
+          }}
           onClick={() => {
             if (selectedListNoteId) setSelectedListNoteId(null);
+            if (swipedListNoteId) setSwipedListNoteId(null);
           }}
         >
           {filteredNotes.length === 0 ? (
@@ -383,7 +401,7 @@ export const App: React.FC = () => {
               <p>
                 {searchQuery
                   ? 'Попробуйте другой запрос или очистите поиск.'
-                  : 'Нажмите «+ Новая заметка» внизу, чтобы начать осмотр.'}
+                  : 'Нажмите «+ Новый осмотр» внизу, чтобы начать.'}
               </p>
             </div>
           ) : (
@@ -394,42 +412,67 @@ export const App: React.FC = () => {
                 isActive={note.id === activeNoteId}
                 isOpening={note.id === openingNoteId}
                 isSelectedForAction={note.id === selectedListNoteId}
+                hasAnySelection={selectedListNoteId !== null}
+                isSwipedOpen={note.id === swipedListNoteId}
+                hasAnySwipeOpen={swipedListNoteId !== null}
+                vibrationEnabled={settings.vibrationEnabled}
                 onOpen={() => {
                   if (openTimerRef.current) {
                     window.clearTimeout(openTimerRef.current);
                     openTimerRef.current = null;
                   }
-                  setSelectedListNoteId(null);
+                  setSwipedListNoteId(null);
                   setOpeningNoteId(note.id);
                   openTimerRef.current = window.setTimeout(() => {
                     openTimerRef.current = null;
                     setActiveNoteId(note.id);
                     setNewlyCreatedNoteId(null);
+                    setSelectedListNoteId(null);
                     setOpeningNoteId(null);
                     setMobileEditorOpen(true);
                   }, 190);
                 }}
-                onSelectForAction={() => setSelectedListNoteId(note.id)}
+                onSelectForAction={() => {
+                  setSwipedListNoteId(null);
+                  setSelectedListNoteId(note.id);
+                }}
                 onClearSelection={() => setSelectedListNoteId(null)}
+                onSwipeOpen={() => {
+                  setSelectedListNoteId(null);
+                  setSwipedListNoteId(note.id);
+                }}
+                onSwipeClose={() => setSwipedListNoteId(null)}
+                onTogglePin={() => {
+                  const nextPinned = !note.pinned;
+                  handleUpdateNote(note.id, { pinned: nextPinned });
+                  notify(nextPinned ? 'Осмотр закреплён вверху' : 'Осмотр откреплён');
+                }}
                 onShare={() => {
                   setShareNoteId(note.id);
                   setOpenModal('share');
+                }}
+                onRequestDelete={() => {
+                  if (openTimerRef.current) {
+                    window.clearTimeout(openTimerRef.current);
+                    openTimerRef.current = null;
+                    setOpeningNoteId(null);
+                  }
+                  setDeleteConfirmNoteId(note.id);
                 }}
               />
             ))
           )}
         </div>
 
-        {/* Create new note button */}
-        <div className="list-fab-bar">
+        {/* Clean docked bottom button (never overlaps right-side counters) */}
+        <div className="list-bottom-dock">
           <button
             type="button"
-            className="btn-primary"
-            style={{ flex: 1 }}
+            className="btn-primary list-new-btn"
             onClick={handleCreateNote}
           >
-            <Plus size={21} />
-            Новая заметка
+            <Plus size={20} />
+            Новый осмотр
           </button>
         </div>
       </aside>
@@ -440,12 +483,15 @@ export const App: React.FC = () => {
           <NoteEditor
             note={activeNote}
             autoFocusTitle={newlyCreatedNoteId === activeNote.id}
+            isEditorVisible={mobileEditorOpen || isDesktopViewport}
             fontSize={settings.fontSize}
             soundVolume={settings.soundVolume}
+            vibrationEnabled={settings.vibrationEnabled}
+            keepScreenAwake={settings.keepScreenAwake}
             undoSnapshot={undoSnapshot}
             onBack={() => setMobileEditorOpen(false)}
             onUpdateNote={(patch) => handleUpdateNote(activeNote.id, patch)}
-            onDeleteNote={() => handleDeleteNote(activeNote.id)}
+            onRequestDeleteNote={() => setDeleteConfirmNoteId(activeNote.id)}
             onDictationFinished={handleDictationFinished}
             onUndoLastDictation={handleUndoLastDictation}
             onOpenShare={() => {
@@ -458,10 +504,10 @@ export const App: React.FC = () => {
           <div className="empty-state">
             <FileText size={42} />
             <h3>Выберите или создайте осмотр</h3>
-            <p>Нажмите «Новая заметка», чтобы диктовать замечания голосом.</p>
+            <p>Нажмите «Новый осмотр», чтобы диктовать замечания голосом.</p>
             <button className="btn-primary" onClick={handleCreateNote}>
               <Plus size={20} />
-              Новая заметка
+              Новый осмотр
             </button>
           </div>
         )}
@@ -476,6 +522,8 @@ export const App: React.FC = () => {
             onUpdateSettings={handleUpdateSettings}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
+            onBeforeReload={flushPendingSaves}
+            onNotify={notify}
             onClose={() => setOpenModal(null)}
           />
         )}
@@ -497,6 +545,25 @@ export const App: React.FC = () => {
             );
           })()}
       </Suspense>
+
+      {/* UNIFIED CUSTOM DELETE CONFIRMATION DIALOG */}
+      {deleteConfirmNoteId &&
+        (() => {
+          const targetNote = notes.find((n) => n.id === deleteConfirmNoteId);
+          if (!targetNote) return null;
+          return (
+            <ConfirmDeleteModal
+              note={targetNote}
+              onCancel={() => setDeleteConfirmNoteId(null)}
+              onConfirm={() => {
+                setDeleteConfirmNoteId(null);
+                setSelectedListNoteId(null);
+                setSwipedListNoteId(null);
+                handleDeleteNote(targetNote.id);
+              }}
+            />
+          );
+        })()}
 
       {toast && <div className="toast">{toast}</div>}
     </div>
