@@ -8,6 +8,7 @@ import {
   Keyboard,
   Mic,
   MoreVertical,
+  Pencil,
   Pin,
   Plus,
   Share2,
@@ -135,6 +136,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const remarkInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartPos = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
   const cancelConfirmTimerRef = useRef<number | null>(null);
   const deleteHoldTimeoutRef = useRef<number | null>(null);
   const deleteHoldIntervalRef = useRef<number | null>(null);
@@ -151,8 +153,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [keyboardDraft, setKeyboardDraft] = useState('');
   const [docModalOpen, setDocModalOpen] = useState(false);
 
-  const [activeRemarkId, setActiveRemarkId] = useState<string | null>(null);
+  const [selectedRemarkId, setSelectedRemarkId] = useState<string | null>(null);
+  const [editingRemarkId, setEditingRemarkId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
+
+  const dismissAllEditing = () => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setEditingRemarkId(null);
+    setSelectedRemarkId(null);
+    setEditingGroupId(null);
+    setOverflowOpen(false);
+  };
 
   // Horizontal swipe-right gesture to exit back to the main notes list
   const backSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -220,7 +234,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, [autoFocusTitle, note.id, note.title]);
 
   useEffect(() => {
-    setActiveRemarkId(null);
+    setSelectedRemarkId(null);
+    setEditingRemarkId(null);
+    setEditingGroupId(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
@@ -260,10 +276,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const startLongPress = (e: React.PointerEvent, onTrigger: () => void) => {
     if (isRecording) return;
+    longPressFiredRef.current = false;
     longPressStartPos.current = { x: e.clientX, y: e.clientY };
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
+      longPressFiredRef.current = true;
       triggerHaptic(20, vibrationEnabled);
       onTrigger();
     }, 520);
@@ -347,11 +365,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       )
       .filter((g) => g.remarks.length > 0 || g.objectName.trim().length > 0);
     onUpdateNote({ groups: nextGroups });
-    if (activeRemarkId === remarkId) setActiveRemarkId(null);
+    if (selectedRemarkId === remarkId) setSelectedRemarkId(null);
+    if (editingRemarkId === remarkId) setEditingRemarkId(null);
   };
 
   const handleDeleteGroup = (groupId: string) => {
     onUpdateNote({ groups: note.groups.filter((g) => g.id !== groupId) });
+    if (editingGroupId === groupId) setEditingGroupId(null);
   };
 
   const handleAddManualRemark = (targetGroupId?: string) => {
@@ -384,7 +404,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
 
     onUpdateNote({ groups: nextGroups });
-    setActiveRemarkId(newRemark.id);
+    setEditingGroupId(null);
+    setSelectedRemarkId(newRemark.id);
+    setEditingRemarkId(newRemark.id);
     requestAnimationFrame(() => {
       remarkInputRefs.current.get(newRemark.id)?.focus();
     });
@@ -399,7 +421,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       remarks: [{ id: generateId(), text: '', createdAt: now }],
     };
     onUpdateNote({ groups: [...note.groups, newGroup] });
-    setActiveRemarkId(newGroup.remarks[0].id);
+    setSelectedRemarkId(null);
+    setEditingRemarkId(null);
+    setEditingGroupId(newGroup.id);
   };
 
   // ---------- LIVE STREAMING DICTATION (INSTANT WORD-BY-WORD!) ----------
@@ -433,7 +457,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    setActiveRemarkId(null);
+    setSelectedRemarkId(null);
+    setEditingRemarkId(null);
+    setEditingGroupId(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
@@ -732,7 +758,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       <div
         className="editor-scroll"
         onClick={() => {
-          if (overflowOpen) setOverflowOpen(false);
+          dismissAllEditing();
         }}
       >
         {/* HIDDEN EARLIER OBJECTS NOTICE DURING DICTATION */}
@@ -799,21 +825,61 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                     {(group.objectName || !isRecording) && (
                       <div
                         className="doc-section-header"
-                        onPointerDown={(e) =>
-                          startLongPress(e, () => toggleGroupHighlight(group.id))
-                        }
+                        onPointerDown={(e) => {
+                          if (editingGroupId === group.id) return;
+                          startLongPress(e, () => toggleGroupHighlight(group.id));
+                        }}
                         onPointerMove={moveLongPress}
                         onPointerUp={cancelLongPress}
                         onPointerCancel={cancelLongPress}
+                        onContextMenu={(e) => {
+                          if (editingGroupId !== group.id) e.preventDefault();
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isRecording) return;
+                          if (longPressFiredRef.current) {
+                            longPressFiredRef.current = false;
+                            return;
+                          }
+                          if (editingGroupId === group.id) return;
+                          if (editingRemarkId !== null || editingGroupId !== null) {
+                            dismissAllEditing();
+                            return;
+                          }
+                          setSelectedRemarkId(null);
+                          setEditingGroupId(group.id);
+                        }}
                       >
-                        <input
-                          className="object-name-input"
-                          value={group.objectName}
-                          disabled={isRecording}
-                          placeholder="Общие замечания (нажмите, чтобы указать стрелку/путь)"
-                          onChange={(e) => handleRenameGroup(group.id, e.target.value)}
-                        />
-                        <div className="object-header-meta">
+                        {!isRecording && editingGroupId === group.id ? (
+                          <input
+                            className="object-name-input"
+                            autoFocus
+                            value={group.objectName}
+                            placeholder="Укажите стрелку, путь или объект…"
+                            onChange={(e) => handleRenameGroup(group.id, e.target.value)}
+                            onBlur={() => setEditingGroupId(null)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                          />
+                        ) : (
+                          <div
+                            className={`object-name-display ${
+                              !group.objectName.trim() ? 'is-placeholder' : ''
+                            }`}
+                          >
+                            {group.objectName.trim() ||
+                              'Общие замечания (нажмите, чтобы указать стрелку/путь)'}
+                          </div>
+                        )}
+                        <div
+                          className="object-header-meta"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
                           <span className="object-count-pill">{items.length}</span>
                           {!isRecording && (
                             <>
@@ -867,7 +933,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                         const severity = detectRemarkSeverity(remark.text);
                         const isClosure = severity === 'closure';
                         const isRestriction = severity === 'restriction';
-                        const isEditingThis = !isRecording && activeRemarkId === remark.id;
+                        const isSelectedThis = !isRecording && selectedRemarkId === remark.id;
+                        const isEditingThis = !isRecording && editingRemarkId === remark.id;
 
                         return (
                           <div
@@ -877,34 +944,78 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               isClosure ? 'is-closure' : '',
                               isRestriction ? 'is-restriction' : '',
                               remark.highlighted ? 'highlighted' : '',
+                              isSelectedThis ? 'selected' : '',
                               isEditingThis ? 'editing' : '',
                             ]
                               .filter(Boolean)
                               .join(' ')}
-                            onPointerDown={(e) =>
-                              startLongPress(e, () => toggleRemarkHighlight(group.id, remark.id))
-                            }
+                            onPointerDown={(e) => {
+                              if (isEditingThis) return;
+                              startLongPress(e, () => toggleRemarkHighlight(group.id, remark.id));
+                            }}
                             onPointerMove={moveLongPress}
                             onPointerUp={cancelLongPress}
                             onPointerCancel={cancelLongPress}
+                            onContextMenu={(e) => {
+                              if (!isEditingThis) e.preventDefault();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isRecording) return;
+                              if (longPressFiredRef.current) {
+                                longPressFiredRef.current = false;
+                                return;
+                              }
+                              // Already typing inside this remark -> keep keyboard open
+                              if (isEditingThis) return;
+
+                              // If keyboard is open on another remark/header -> tap away closes keyboard cleanly
+                              if (editingRemarkId !== null || editingGroupId !== null) {
+                                dismissAllEditing();
+                                return;
+                              }
+
+                              // 2nd tap on already-selected remark -> open keyboard for editing!
+                              if (selectedRemarkId === remark.id) {
+                                setEditingRemarkId(remark.id);
+                                requestAnimationFrame(() => {
+                                  const el = remarkInputRefs.current.get(remark.id);
+                                  if (el) {
+                                    el.focus();
+                                    el.setSelectionRange(el.value.length, el.value.length);
+                                  }
+                                });
+                                return;
+                              }
+
+                              // 1st tap -> select remark (NO keyboard yet, NO iOS text-selection loupe!)
+                              setSelectedRemarkId(remark.id);
+                            }}
                           >
                             <div className="remark-row-main">
                               <span className="remark-num">{num}.</span>
 
-                              <AutoTextarea
-                                value={remark.text}
-                                disabled={isRecording}
-                                fontSize={fontSize}
-                                placeholder="Введите замечание..."
-                                textareaRef={(el) => {
-                                  if (el) remarkInputRefs.current.set(remark.id, el);
-                                  else remarkInputRefs.current.delete(remark.id);
-                                }}
-                                onFocus={() => {
-                                  if (!isRecording) setActiveRemarkId(remark.id);
-                                }}
-                                onChange={(val) => handleEditRemark(group.id, remark.id, val)}
-                              />
+                              {isEditingThis ? (
+                                <AutoTextarea
+                                  value={remark.text}
+                                  disabled={isRecording}
+                                  fontSize={fontSize}
+                                  placeholder="Введите замечание..."
+                                  textareaRef={(el) => {
+                                    if (el) remarkInputRefs.current.set(remark.id, el);
+                                    else remarkInputRefs.current.delete(remark.id);
+                                  }}
+                                  onChange={(val) => handleEditRemark(group.id, remark.id, val)}
+                                />
+                              ) : (
+                                <div
+                                  className={`remark-text-display ${
+                                    !remark.text.trim() ? 'is-placeholder' : ''
+                                  }`}
+                                >
+                                  {remark.text || 'Нажмите ещё раз, чтобы ввести замечание...'}
+                                </div>
+                              )}
 
                               <span className="remark-time">
                                 {formatTimeHM(remark.createdAt)}
@@ -916,16 +1027,40 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               </span>
                             </div>
 
-                            {isEditingThis && (
-                              <div className="remark-actions">
+                            {(isSelectedThis || isEditingThis) && (
+                              <div
+                                className="remark-actions"
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
                                   className={`mini-btn ${remark.highlighted ? 'highlight-on' : ''}`}
                                   onClick={() => toggleRemarkHighlight(group.id, remark.id)}
                                 >
                                   <Highlighter size={14} />
-                                  {remark.highlighted ? 'Снять выделение' : 'Выделить'}
+                                  {remark.highlighted ? 'Снять' : 'Выделить'}
                                 </button>
+
+                                {!isEditingThis && (
+                                  <button
+                                    type="button"
+                                    className="mini-btn accent"
+                                    onClick={() => {
+                                      setEditingRemarkId(remark.id);
+                                      requestAnimationFrame(() => {
+                                        const el = remarkInputRefs.current.get(remark.id);
+                                        if (el) {
+                                          el.focus();
+                                          el.setSelectionRange(el.value.length, el.value.length);
+                                        }
+                                      });
+                                    }}
+                                  >
+                                    <Pencil size={13} />
+                                    Изменить
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"

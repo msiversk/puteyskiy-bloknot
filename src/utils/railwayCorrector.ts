@@ -190,7 +190,7 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
 
   // 9. Stem replacements preserving inflections across common railway & ИССО terms
   const stemRules: Array<[RegExp, string, string]> = [
-    [/(^|[^а-яё])(астряк|австряк|острик|остряг)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'остряк', 'остряк'],
+    [/(^|[^а-яё])(астряк|австряк|острик|остряг|стряк|стряг)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'остряк', 'остряк'],
     [/(^|[^а-яё])(кристовин|хрестовин|креставин)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'крестовин', 'крестовина'],
     [/(^|[^а-яё])(усовник|условик|высовик|осовик|кусовик|усовык)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'усовик', 'усовик'],
     [/(^|[^а-яё])(наклатк|наклаток)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'накладк', 'накладка'],
@@ -201,13 +201,16 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     [/(^|[^а-яё])(подвивк)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'подбивк', 'подбивка'],
     [/(^|[^а-яё])(переживк)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'перешивк', 'перешивка'],
     [/(^|[^а-яё])(направк)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'наплавк', 'наплавка'],
-    [/(^|[^а-яё])(сердешник)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'сердечник', 'сердечник'],
+    [/(^|[^а-яё])(сердешник|серединчик)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'сердечник', 'сердечник'],
     [/(^|[^а-яё])(кивет|кувет)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'кювет', 'кювет'],
     [/(^|[^а-яё])(ипер|ипюр|эпир)([а-яё]{1,3})(?=$|[^а-яё])/gi, 'эпюр', 'эпюра'],
     [/(^|[^а-яё])(подферменик|подфермерник)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'подферменник', 'подферменник'],
     [/(^|[^а-яё])(аголовок)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'оголовок', 'оголовок'],
     [/(^|[^а-яё])(баласт)([а-яё]{0,4})(?=$|[^а-яё])/gi, 'балласт', 'балласт'],
     [/(^|[^а-яё])(клемн)([а-яё]{1,4})(?=$|[^а-яё])/gi, 'клеммн', 'клеммный'],
+    [/(^|[^а-яё])(кастыл)([а-яё]{1,4})(?=$|[^а-яё])/gi, 'костыл', 'костыль'],
+    [/(^|[^а-яё])(шаблом)([а-яё]{0,3})(?=$|[^а-яё])/gi, 'шаблон', 'шаблон'],
+    [/(^|[^а-яё])(астрожк|осторожк|острижк|остружк)([а-яё]{1,2})(?=$|[^а-яё])/gi, 'острожк', 'острожка'],
   ];
 
   for (const [re, canonStem, tag] of stemRules) {
@@ -246,6 +249,85 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     (_m, p1: string, w: string, end: string) => {
       applied.add('зазор');
       return `${p1}${preserveInitialCase(w, `зазор${end}`)}`;
+    }
+  );
+
+  // Explicit multi-word folk ASR mishearings preserving case & inflection
+  // "равный/рамочный/ранний рельс*" -> "рамный рельс*"
+  out = out.replace(
+    /(^|[^а-яё])(равн|рамочн|ранн)(ый|ого|ому|ом|ые|ых|ым)(\s+рельс[а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string, tail: string) => {
+      applied.add('рамный рельс');
+      return `${p1}${preserveInitialCase(w, `рамн${end}`)}${tail}`;
+    }
+  );
+  // "контроль рельс*" / "контра рельс*" -> "контррельс*"
+  out = out.replace(
+    /(^|[^а-яё])(контроль|контра)\s+рельс([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('контррельс');
+      return `${p1}${preserveInitialCase(w, `контррельс${end}`)}`;
+    }
+  );
+  // "противо угон*" / "против угона" -> "противоугон*"
+  out = out.replace(
+    /(^|[^а-яё])(противо\s+угон|против\s+угон)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('противоугон');
+      return `${p1}${preserveInitialCase(w, `противоугон${end}`)}`;
+    }
+  );
+  // "креста вины / креста вина / креста вине" -> "крестовин*"
+  out = out.replace(
+    /(^|[^а-яё])(креста\s+вин)([а-яё]{1,2})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('крестовина');
+      return `${p1}${preserveInitialCase(w, `крестовин${end}`)}`;
+    }
+  );
+  // "за мыкатель*" -> "замыкатель*", "на плыв*" -> "наплыв*", "седла/седло вина" -> "седловина"
+  out = out.replace(
+    /(^|[^а-яё])(за\s+мыкател)([а-яё]{1,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('замыкатель');
+      return `${p1}${preserveInitialCase(w, `замыкател${end}`)}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(на\s+плыв)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('наплыв');
+      return `${p1}${preserveInitialCase(w, `наплыв${end}`)}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(седл[ао]\s+вин)([а-яё]{1,2})(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string, end: string) => {
+      applied.add('седловина');
+      return `${p1}${preserveInitialCase(w, `седловин${end}`)}`;
+    }
+  );
+  // Real iPhone ASR mishearing: "стака" -> "остряка" (and "по строжке / строжка" -> "острожка" in turnout context)
+  out = out.replace(
+    /(^|[^а-яё])(стака)(?=$|[^а-яё])/gi,
+    (_m, p1: string, w: string) => {
+      applied.add('остряк');
+      return `${p1}${preserveInitialCase(w, 'остряка')}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])((?:по|неприлегани[а-яё]*\s+по|износ\s+по|зазор\s+по)\s+)(строжк)([а-яё]{1,2})(?=$|[^а-яё])/gi,
+    (_m, p1: string, anchor: string, w: string, end: string) => {
+      applied.add('острожка');
+      return `${p1}${anchor}${preserveInitialCase(w, `острожк${end}`)}`;
+    }
+  );
+  // "усик/усика/усике" -> "усовик*" ONLY near turnout/defect anchors
+  out = out.replace(
+    /(^|[^а-яё])((?:выкрашивани[а-яё]*|накат[а-яё]*|износ[а-яё]*|трещин[а-яё]*|наплавк[а-яё]*|скол|в\s+крестовин[а-яё]*|болт[а-яё]*)\s+)(усик)([а-яё]{0,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, anchor: string, w: string, end: string) => {
+      applied.add('усовик');
+      return `${p1}${anchor}${preserveInitialCase(w, `усовик${end}`)}`;
     }
   );
 
@@ -417,6 +499,137 @@ for (const entry of CANONICAL_DOMAIN_STEMS) {
   const list = PHONETIC_INDEX.get(key) ?? [];
   list.push(entry);
   PHONETIC_INDEX.set(key, list);
+}
+
+// ============================================================================
+// LAYER 2.5: CONTEXT-GATED ANCHOR COLLOCATION + PHONETIC MATCHING
+// ============================================================================
+// Only repairs a distorted word when BOTH:
+//   (1) a known railway anchor word sits immediately to its left, AND
+//   (2) the word is phonetically close to one of the narrow expected terms for that anchor.
+// This catches unforeseen ASR mishearings ("износ астрака", "корень стряга", "по астружке")
+// WITHOUT ever corrupting unrelated ordinary words ("износ накладки", "износ плиты").
+
+const ANCHOR_PROTECTED_WORDS = new Set([
+  'рельса', 'рельсов', 'рельсу', 'рельсе', 'шпалы', 'шпал', 'шпале',
+  'накладки', 'накладку', 'накладке', 'подкладки', 'подкладку', 'прокладки', 'прокладку',
+  'пути', 'путь', 'болта', 'болтов', 'болты', 'бруса', 'брусьев', 'брусья',
+  'плиты', 'плит', 'опоры', 'устоя', 'кладки', 'колеи', 'стыка', 'стыков',
+  'стрелки', 'перевода', 'тяги', 'серьги', 'башмака', 'подушки', 'кожуха',
+  'моста', 'трубы', 'переезда', 'настила', 'знака', 'столба', 'клеммы', 'клемму',
+  'участка', 'полотна', 'призмы', 'балласта', 'откоса', 'кювета', 'головки',
+  'подошвы', 'шейки', 'металла', 'поверхности', 'профиля', 'габарита',
+]);
+
+interface AnchorContextGroup {
+  anchorRe: RegExp;
+  candidates: Array<{ form: string; tag: string }>;
+  maxPhoneticDist: number;
+  requireUtteranceHint?: RegExp;
+}
+
+const ANCHOR_CONTEXT_GROUPS: AnchorContextGroup[] = [
+  {
+    // Genitive turnout elements after measurement/defect anchors:
+    // e.g. "износ астрака", "корень стряга", "неприлегание правого астрака", "полочка стак"
+    anchorRe:
+      /(^|[^а-яё])((?:износ[а-яё]*|корен[ьья]|корн[ея]|шаг[а-яё]*|полочк[аиуе]|отставани[ея]|понижени[ея]|неприлегани[ея]|прилегани[ея]|выкрашивани[ея]|накат[а-яё]*|наплавк[аиу]|вылет[а-яё]*|трещин[аыу]|излом[а-яё]*)\s+(?:(?:вертикальн[а-яё]*|боков[а-яё]*|правого|левого)\s+){0,2})([а-яё]{4,14})(?=$|[^а-яё])/gi,
+    candidates: [
+      { form: 'остряка', tag: 'остряк' },
+      { form: 'остряков', tag: 'остряк' },
+      { form: 'сердечника', tag: 'сердечник' },
+      { form: 'усовика', tag: 'усовик' },
+      { form: 'контррельса', tag: 'контррельс' },
+      { form: 'крестовины', tag: 'крестовина' },
+    ],
+    maxPhoneticDist: 1.35,
+  },
+  {
+    // Turnout surfaces/parts after "по / в / на" when turnout context exists
+    anchorRe:
+      /(^|[^а-яё])((?:неприлегани[а-яё]*\s+по|прилегани[а-яё]*\s+по|износ\s+по|по|в|на)\s+)([а-яё]{5,14})(?=$|[^а-яё])/gi,
+    candidates: [
+      { form: 'острожке', tag: 'острожка' },
+      { form: 'крестовине', tag: 'крестовина' },
+      { form: 'контррельсе', tag: 'контррельс' },
+      { form: 'усовике', tag: 'усовик' },
+      { form: 'сердечнике', tag: 'сердечник' },
+      { form: 'остряке', tag: 'остряк' },
+    ],
+    maxPhoneticDist: 1.15,
+    requireUtteranceHint:
+      /(остряк|крестовин|стрелк|сп(?=$|[^а-яё])|неприлегани|подушк|башмак|контррельс|усовик|сердечник|острожк|пшв)/i,
+  },
+  {
+    // Fastener/hardware parts after maintenance verbs
+    anchorRe:
+      /(^|[^а-яё])((?:заменить|подтянуть|установить|закрепить|протянуть|ослаблен[а-яё]*|ослабл[а-яё]*|отсутству[а-яё]*|срез)\s+(?:\d+\s+)?)([а-яё]{5,15})(?=$|[^а-яё])/gi,
+    candidates: [
+      { form: 'шплинт', tag: 'шплинт' },
+      { form: 'шплинты', tag: 'шплинты' },
+      { form: 'гровер', tag: 'гровер' },
+      { form: 'гроверы', tag: 'гроверы' },
+      { form: 'костыль', tag: 'костыль' },
+      { form: 'костыли', tag: 'костыли' },
+      { form: 'противоугон', tag: 'противоугон' },
+      { form: 'противоугоны', tag: 'противоугон' },
+      { form: 'замыкатель', tag: 'замыкатель' },
+      { form: 'монорегулятор', tag: 'монорегулятор' },
+    ],
+    maxPhoneticDist: 1.15,
+  },
+];
+
+function applyAnchorContextRepair(input: string, applied: Set<string>): string {
+  let out = input;
+
+  for (const group of ANCHOR_CONTEXT_GROUPS) {
+    if (group.requireUtteranceHint && !group.requireUtteranceHint.test(out)) {
+      continue;
+    }
+
+    const exactForms = new Set(group.candidates.map((c) => c.form));
+    group.anchorRe.lastIndex = 0;
+
+    out = out.replace(
+      group.anchorRe,
+      (fullMatch, prefix: string, anchor: string, rawWord: string) => {
+        const lower = rawWord.toLowerCase();
+        if (
+          exactForms.has(lower) ||
+          SAFE_COMMON_WORDS.has(lower) ||
+          ANCHOR_PROTECTED_WORDS.has(lower)
+        ) {
+          return fullMatch;
+        }
+
+        const wordKey = ruPhoneticKey(lower);
+        let best: { form: string; tag: string; dist: number } | null = null;
+        let tie = false;
+
+        for (const cand of group.candidates) {
+          const candKey = ruPhoneticKey(cand.form);
+          const dist = weightedEditDistance(wordKey, candKey);
+          if (dist <= group.maxPhoneticDist) {
+            if (!best || dist < best.dist - 0.05) {
+              best = { form: cand.form, tag: cand.tag, dist };
+              tie = false;
+            } else if (Math.abs(dist - best.dist) <= 0.05) {
+              tie = true;
+            }
+          }
+        }
+
+        if (best && !tie) {
+          applied.add(best.tag);
+          return `${prefix}${anchor}${preserveInitialCase(rawWord, best.form)}`;
+        }
+        return fullMatch;
+      }
+    );
+  }
+
+  return out;
 }
 
 function applyPhoneticFuzzyRepair(input: string, applied: Set<string>): string {
@@ -811,7 +1024,7 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
 
   // Defect depth/width measurements without explicit "мм": "просадка 18", "износ остряка 6", "зазор 24"
   out = out.replace(
-    /(^|[^а-яёa-z0-9])((?:просадк[а-яё]*|перекос[а-яё]*|уширени[а-яё]*|сужени[а-яё]*|зазор[а-яё]*|уровен[а-яё]*|отставани[а-яё]*|понижени[а-яё]*|шаг|износ[а-яё]*)(?:\s+(?:остряк[а-яё]*|рамного\s+рельс[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|правого\s+рельс[а-яё]*|левого\s+рельс[а-яё]*|рельс[а-яё]*|по\s+пшв?|по\s+шаблону))?)\s+([+-]?\d+(?:[.,]\d+)?)(?!\s*(?:мм|см|м|км|шт|шпал|болт|брус|наклад|рельс|п\.м\.|%|°|\/))(?=$|[^а-яёa-z0-9])/gi,
+    /(^|[^а-яёa-z0-9])((?:просадк[а-яё]*|перекос[а-яё]*|уширени[а-яё]*|сужени[а-яё]*|зазор[а-яё]*|уровен[а-яё]*|отставани[а-яё]*|понижени[а-яё]*|шаг|износ[а-яё]*)(?:\s+(?:остряк[а-яё]*|рамного\s+рельс[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|накладк[а-яё]*|правого\s+рельс[а-яё]*|левого\s+рельс[а-яё]*|рельс[а-яё]*|по\s+пшв?|по\s+шаблону))?)\s+([+-]?\d+(?:[.,]\d+)?)(?!\s*(?:мм|см|м|км|шт|шпал|болт|брус|наклад|рельс|п\.м\.|%|°|\/))(?=$|[^а-яёa-z0-9])/gi,
     (_, p1: string, kw: string, val: string) => {
       applied.add(`${val} мм`);
       return `${p1}${kw} ${val} мм`;
@@ -865,6 +1078,9 @@ export function applyRailwayCorrection(
       return `${prefix}${finalRep}`;
     });
   }
+
+  // 2.5. Context-gated anchor collocation + phonetic matching ("износ астрака" -> "износ остряка")
+  text = applyAnchorContextRepair(text, applied);
 
   // 3. Phonetic fuzzy stem repair (catches unforeseen Whisper typos)
   text = applyPhoneticFuzzyRepair(text, applied);

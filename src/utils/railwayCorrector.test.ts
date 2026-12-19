@@ -136,4 +136,27 @@ describe('applyRailwayCorrection', () => {
       'Промер 1472 мм, условие или усовик, остряк износ 6 мм'
     );
   });
+
+  it('repairs v2.4 anchor collocations & unforeseen ASR mishearings without corrupting valid words', () => {
+    // Exact real iPhone mishearing reported by user: "стака" -> "остряка", "по строжке" -> "по острожке"
+    expect(
+      applyRailwayCorrection(
+        'износ стака 6, неприлегание правого стака по строжке, полочка левого астрака',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe('Износ остряка 6 мм, неприлегание правого остряка по острожке, полочка левого остряка');
+
+    // Unforeseen phonetic variants next to anchors ("корень стряга", "выкрашивание усика", "равного рельса", "контроль рельса")
+    expect(
+      applyRailwayCorrection(
+        'корень стряга ослабли болты, выкрашивание усика, наплыв равного рельса, зазор контроль рельса',
+        DEFAULT_RAILWAY_RULES
+      ).text
+    ).toBe('Корень остряка ослабли болты, выкрашивание усовика, наплыв рамного рельса, зазор контррельса');
+
+    // Safety guard: valid words next to anchors MUST NOT be overwritten!
+    expect(
+      applyRailwayCorrection('износ накладки 4, трещина плиты, ослабление болтов опоры', DEFAULT_RAILWAY_RULES).text
+    ).toBe('Износ накладки 4 мм, трещина плиты, ослабление болтов опоры');
+  });
 });
