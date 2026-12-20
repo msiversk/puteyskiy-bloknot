@@ -114,3 +114,122 @@ export async function checkForPwaUpdate(
     return 'error';
   }
 }
+
+const UPDATE_CHECK_THROTTLE_MS = 30 * 60 * 1000; // 30 minutes
+
+/**
+ * Quietly watches for a new Service Worker version in the background (on mount & when returning
+ * to the app online, throttled to once per 30 min). Never force-reloads mid-inspection — instead
+ * invokes `onUpdateReady` so the UI can show a calm "Вышла новая версия — Обновить" strip.
+ */
+export function watchForPwaUpdate(onUpdateReady: () => void): () => void {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let notified = false;
+  let lastCheckAt = 0;
+  let regRef: ServiceWorkerRegistration | null = null;
+  let initTimer: number | null = null;
+
+  const notifyOnce = () => {
+    if (disposed || notified) return;
+    notified = true;
+    onUpdateReady();
+  };
+
+  const onControllerChange = () => {
+    notifyOnce();
+  };
+
+  const attachToWorker = (worker: ServiceWorker | null) => {
+    if (!worker) return;
+    worker.addEventListener('statechange', () => {
+      if ((worker.state === 'installed' || worker.state === 'activated') && navigator.serviceWorker.controller) {
+        notifyOnce();
+      }
+    });
+  };
+
+  const onUpdateFound = () => {
+    attachToWorker(regRef?.installing ?? null);
+  };
+
+  const triggerQuietCheck = () => {
+    if (disposed || notified || !regRef || !navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastCheckAt < UPDATE_CHECK_THROTTLE_MS) return;
+    lastCheckAt = now;
+    regRef.update().catch(() => {});
+  };
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      triggerQuietCheck();
+    }
+  };
+
+  const hadInitialController = Boolean(navigator.serviceWorker.controller);
+  if (hadInitialController) {
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  navigator.serviceWorker
+    .getRegistration()
+    .then((reg) => {
+      if (disposed || !reg) return;
+      regRef = reg;
+      if (reg.waiting && hadInitialController) {
+        notifyOnce();
+        return;
+      }
+      reg.addEventListener('updatefound', onUpdateFound);
+      if (reg.installing) {
+        attachToWorker(reg.installing);
+      }
+      initTimer = window.setTimeout(triggerQuietCheck, 3500);
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (initTimer !== null) window.clearTimeout(initTimer);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (hadInitialController) {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    }
+    regRef?.removeEventListener('updatefound', onUpdateFound);
+  };
+}
+
+/**
+ * Applies an already-ready PWA update safely after flushing pending IndexedDB saves.
+ */
+export async function applyReadyPwaUpdate(onBeforeReload?: () => void): Promise<void> {
+  try {
+    onBeforeReload?.();
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.waiting) {
+        await new Promise<void>((resolve) => {
+          const onChange = () => {
+            navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+            resolve();
+          };
+          navigator.serviceWorker.addEventListener('controllerchange', onChange);
+          reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+          window.setTimeout(resolve, 2000);
+        });
+      }
+    }
+  } catch {
+    // fallback to reload
+  }
+  window.location.reload();
+}

@@ -4,6 +4,7 @@ import {
   Database,
   HelpCircle,
   Loader2,
+  Lock,
   Mic,
   Monitor,
   Moon,
@@ -49,6 +50,7 @@ type SectionId =
   | 'vibration'
   | 'awake'
   | 'backup'
+  | 'privacy'
   | 'install'
   | 'version';
 
@@ -442,9 +444,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 children: (
                   <div className="tg-acc-stack">
                     <div className="tg-acc-hint">
-                      Автоматическая внутренняя копия ведётся в памяти приложения. Нажмите
-                      «Сохранить копию», чтобы сохранить файл через меню телефона в отдельную папку
-                      в «Файлах», iCloud или себе в Telegram «Избранное».
+                      Все осмотры хранятся <strong>только в памяти этого телефона</strong>. При
+                      удалении иконки приложения (особенно на iPhone) или очистке данных браузера
+                      записи стираются безвозвратно.
+                    </div>
+                    <div className="tg-acc-hint">
+                      Нажмите <strong>«Сохранить копию»</strong>, чтобы выгрузить один файл{' '}
+                      <code>.json</code> в папку <strong>«Файлы»</strong> на телефоне или на ПК.
+                      После переустановки или смены телефона кнопка <strong>«Восстановить»</strong>{' '}
+                      вернёт все осмотры обратно.
                     </div>
                     {settings.lastBackupAt && (
                       <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
@@ -488,6 +496,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           e.target.value = '';
                         }}
                       />
+                    </div>
+                  </div>
+                ),
+              })}
+
+              {renderAccordionItem({
+                id: 'privacy',
+                title: 'Конфиденциальность и офлайн',
+                badge: '0 серверов',
+                icon: <Lock size={16} />,
+                iconBg: '#0f766e',
+                children: (
+                  <div className="tg-acc-stack">
+                    <div className="tg-acc-hint">
+                      <strong>Без сервера и без слежки:</strong> приложение не содержит счётчиков,
+                      аналитики, рекламы, регистрации и не собирает информацию о пользователях или
+                      объектах пути.
+                    </div>
+                    <div className="tg-acc-hint">
+                      <strong>Работа без интернета:</strong> блокнот, путейский словарь, сводная по
+                      БДП и экспорт в PDF / DOCX / TXT работают полностью офлайн прямо на телефоне.
+                    </div>
+                    <div className="tg-acc-hint">
+                      <strong>Голосовая диктовка:</strong> при нажатии «Диктовать» используется
+                      встроенное распознавание браузера (Apple / Google). Если нужна работа{' '}
+                      <strong>вообще без сети и без передачи голоса</strong> — используйте пункт{' '}
+                      <strong>⋮ → Диктовка с клавиатуры (офлайн)</strong> (на iPhone с iOS 15+ и
+                      Android с загруженным русским пакетом клавиатуры распознавание идёт прямо на
+                      устройстве).
                     </div>
                   </div>
                 ),

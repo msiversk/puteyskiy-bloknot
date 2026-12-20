@@ -2,8 +2,10 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   FileText,
   Plus,
+  RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { DEFAULT_RAILWAY_RULES } from './data/railwayDictionary';
@@ -29,6 +31,7 @@ import {
   parseDictationToSegments,
 } from './utils/inspectionParser';
 import { shareOrDownloadFile, triggerBlobDownload } from './utils/exportNote';
+import { applyReadyPwaUpdate, watchForPwaUpdate } from './utils/pwaUpdate';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
 import { NoteListItem } from './components/NoteListItem';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
@@ -74,6 +77,16 @@ export const App: React.FC = () => {
   });
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [backupReminderSnoozed, setBackupReminderSnoozed] = useState(() => {
+    try {
+      const until = Number(window.localStorage?.getItem('pb_backup_remind_snooze_until') || '0');
+      return Number.isFinite(until) && until > Date.now();
+    } catch {
+      return false;
+    }
+  });
 
   const notesRef = useRef<NoteItem[]>([]);
   notesRef.current = notes;
@@ -135,6 +148,13 @@ export const App: React.FC = () => {
     return () => {
       if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
     };
+  }, []);
+
+  // Quietly watch for new PWA versions in the background (never interrupts active dictation)
+  useEffect(() => {
+    return watchForPwaUpdate(() => {
+      setUpdateReady(true);
+    });
   }, []);
 
   useEffect(() => {
@@ -535,6 +555,75 @@ export const App: React.FC = () => {
             </button>
           )}
         </div>
+
+        {/* Calm 1-tap PWA update strip when a fresh version is ready in background */}
+        {updateReady && !updateBannerDismissed && (
+          <div className="pwa-update-banner">
+            <div className="pwa-update-banner-text">
+              <RefreshCw size={15} />
+              <span>Вышла новая версия блокнота</span>
+            </div>
+            <div className="pwa-update-banner-actions">
+              <button
+                type="button"
+                className="pwa-update-apply-btn"
+                onClick={() => void applyReadyPwaUpdate(flushPendingSaves)}
+              >
+                Обновить
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ height: 28, minWidth: 28, padding: 0 }}
+                onClick={() => setUpdateBannerDismissed(true)}
+                aria-label="Скрыть уведомление об обновлении"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Gentle 14-day backup reminder (only when >= 5 notes & no recent external backup) */}
+        {!backupReminderSnoozed &&
+          notes.length >= 5 &&
+          (!settings.lastBackupAt ||
+            Date.now() - settings.lastBackupAt > 14 * 24 * 60 * 60 * 1000) && (
+            <div className="backup-remind-banner">
+              <div className="backup-remind-text">
+                <ShieldCheck size={15} />
+                <span>Накопилось {notes.length} осм. — сохраните резервную копию</span>
+              </div>
+              <div className="pwa-update-banner-actions">
+                <button
+                  type="button"
+                  className="backup-remind-btn"
+                  onClick={() => void handleExportBackup()}
+                >
+                  Сохранить
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 28, minWidth: 28, padding: 0 }}
+                  onClick={() => {
+                    setBackupReminderSnoozed(true);
+                    try {
+                      window.localStorage?.setItem(
+                        'pb_backup_remind_snooze_until',
+                        String(Date.now() + 7 * 24 * 60 * 60 * 1000)
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  aria-label="Напомнить позже"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Gentle one-time iOS Safari hint (only when NOT running as installed Home Screen PWA) */}
         {showIosBrowserHint && notes.length > 0 && (
