@@ -613,5 +613,47 @@ describe('inspectionParser', () => {
       true
     );
     expect(s4[0].remarkText).toBe('В середине переводной кривой ширина колеи 1540 мм уровень 18 мм правый');
+
+    // 6. Real iPhone test round 2 (v3.1.1): "С топу нова рельса", "боковое износ", "Корни левого остряка",
+    //    "Кусты с трёх негодных брусьев длиной 05:05 метра", and "Главный путь 2020-й километр ПК3"
+    const r1 = parseDictationToSegments(
+      'Стрелка 2 С топу нова рельса Смещение прокладок под подкладками КБ',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(r1[0].remarkText).toBe('В стыке рамного рельса смещение прокладок под подкладками КБ');
+
+    const r3 = parseDictationToSegments(
+      'Стрелка 2 В острие остряков боковое износ рамного рельса 6',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(r3[0].remarkText).toBe('В острие остряков боковой износ рамного рельса 6 мм');
+
+    const r4 = parseDictationToSegments(
+      'Стрелка 2 Корни левого остряка заменить и приварить основную рельсовый стыкового соединитель',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(r4[0].remarkText).toBe(
+      'В корне левого остряка заменить и приварить основной рельсовый стыковой соединитель'
+    );
+
+    const r7 = parseDictationToSegments(
+      'Стрелка 2 За хвостом крестовины Кусты с трёх негодных брусьев длиной 05:05 метра',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(r7[0].remarkText).toBe(
+      'За хвостом крестовины куст из 3 негодных брусьев длиной 5,05 м'
+    );
+
+    const r8 = parseDictationToSegments(
+      'Главный путь 2020-й километр ПК3 куст из 3 негодных деревянных шпал',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(r8[0].objectName).toBe('Главный путь, 2020 км ПК3');
+    expect(r8[0].remarkText).toBe('Куст из 3 негодных деревянных шпал');
   });
 });
