@@ -10,6 +10,7 @@ import {
 } from '../storage/db';
 import { applyRailwayCorrection } from './railwayCorrector';
 import { cleanMidSentenceCapitals } from './keyboardHygiene';
+import { segmentContinuousRemarks } from './remarkSegmenter';
 
 /** Internal pause boundary sentinel used by the parser when segments have explicit pause boundaries. */
 export const PAUSE_BOUNDARY_MARKER = '\u241e';
@@ -26,6 +27,7 @@ export interface NoteSummary {
   totalRemarks: number;
   restrictionsCount: number;
   closuresCount: number;
+  resolvedCount: number;
   objectBreakdown: ObjectBreakdown;
 }
 
@@ -172,9 +174,12 @@ function applySpokenPunctuation(input: string): string {
 // SEVERITY DETECTION (EXPLICIT SPOKEN TRIGGERS ONLY + FALSE-POSITIVE GUARDS)
 // ============================================================================
 
-// Non-track / equipment objects in EITHER word order: "закрыть люк", "крышка шкафа не закрыта", "стыковой зазор закрыт"
+// Non-track / equipment / clerical objects in EITHER word order: "закрыть люк", "замечание не закрыто", "закрыть на плановое окно"
 const NON_TRACK_CLOSURE_OBJ =
-  '(?:люк|крышк|коробк|шкаф|двер|калитк|окн|ворот|щит|кожух|лоток|лотк|шлагбаум|наряд|ведомост|зазор|стыков[а-яё]*\\s+зазор|кювет|водоотвод|труб[аеуы]|ж[её]лоб|видимост[а-яё]*\\s+сигнал)';
+  '(?:люк|крышк|коробк|шкаф|двер|калитк|окн[оаеу]|ворот|щит|кожух|лоток|лотк|шлагбаум|наряд|ведомост|зазор|стыков[а-яё]*\\s+зазор|кювет|водоотвод|труб[аеуы]|ж[её]лоб|видимост[а-яё]*\\s+сигнал|замечан|дефект|пункт|акт|предупрежд|книг|журнал|бланк|вопрос|проход)';
+
+const PLANNED_WINDOW_CLOSURE_RE =
+  /закры(?:ть|тие|т[оаы]?|вать)\s+(?:[а-яё0-9-]+\s+){0,3}на\s+(?:планов[а-яё]*\s+)?окн[оаеу]/i;
 
 const NON_TRACK_CLOSURE_FORWARD_RE = new RegExp(
   `закрыт(?:ь|о|а|ы|ый|ая|ое|ые|ом|ой|ым)?\\s+(?:[а-яё]+\\s+){0,2}${NON_TRACK_CLOSURE_OBJ}`,
@@ -196,7 +201,7 @@ const EXPLICIT_TRACK_CLOSURE_RE =
 
 // Emergency railway failures & PTE bans requiring immediate track/switch closure
 const EMERGENCY_CLOSURE_RE =
-  /(^|[^а-яё])(?:излом\s+(?:[а-яё]+\s+){0,2}(?:рельс|остряк|крестовин|усовик|сердечник|плет[ьи])|лопнул[аои]?\s+(?:[а-яё]+\s+){0,1}(?:рельс|плет[ьи]|стык|накладк)|разрыв\s+(?:[а-яё]+\s+){0,2}(?:стык|плет[ьи]|рельс)|(?:угроза\s+)?выброс[ау]?\s+пут[ия]|запреща(?:ется|ть)\s+эксплуатац|запрет\s+(?:эксплуатации|движения|пропуска)|прекра(?:тить|щено|щение)\s+движени|выключен(?:ие|а|о)?\s+стрелк)/i;
+  /(^|[^а-яё])(?:излом\s+(?:[а-яё]+\s+){0,2}(?:рельс|остряк|крестовин|усовик|сердечник|плет[ьи]|накладк|тяг[иа])|разъединени[ея]\s+(?:[а-яё]+\s+){0,1}остряк|лопнул[аои]?\s+(?:[а-яё]+\s+){0,1}(?:рельс|плет[ьи]|стык|накладк)|разрыв\s+(?:[а-яё]+\s+){0,2}(?:стык|плет[ьи]|рельс)|(?:угроза\s+)?выброс[ау]?\s+пут[ия]|запреща(?:ется|ть)\s+эксплуатац|запрет(?:ить|им)?\s+(?:эксплуатации|движени[а-яё]*|пропуска)|движени[ея]\s+(?:запретить|прекратить|запрещено|прекращено)|прекра(?:тить|щено|щение)\s+движени|выключен(?:ие|а|о)?\s+стрелк)/i;
 
 const GENERIC_CLOSURE_RE =
   /(^|[^а-яё])(закрыти[еяюи]|закрытием|закрыт[аоы]?|закрыть|закрывать|закрываем|закрывается)(?=$|[^а-яё])/i;
@@ -208,7 +213,7 @@ const NEGATED_RESTRICTION_RE =
   /(?:ограничени[еяюи]\s+(?:[а-яё]+\s+){0,2}(?:снят|отменен)|снят[оа]?\s+(?:[а-яё]+\s+){0,2}ограничени|без\s+ограничени)/i;
 
 const RESTRICTION_TRIGGER_RE =
-  /(^|[^а-яё])(ограничени[еяюи]|ограничением|ограничений|ограничить|ограничен[аоы]?|огр\.?|(?:выдан[оа]?|выдать|действует)\s+предупреждени[ея]|предупреждени[ея]\s+(?:о\s+снижении|по\s+скорости|(?:на\s+|до\s+)?\d+\s*км\/ч)|снижени[еяю]\s+скорост[ьи]|снизить\s+скорост|уменьш(?:ить|ение)\s+скорост|(?:выдано|выдать|установить|ввести|введено|следовать|пропуск(?:ать|а)?)\s+(?:поездов\s+)?(?:со\s+скоростью\s+)?(?:до\s+|не\s+более\s+)?\d{1,3}\s*км\/ч|скорост[ьию]\s+(?:(?:движения|поездов|по\s+стрелке|по\s+боковому\s+пути|по\s+пути)\s+)?(?:до\s+|не\s+более\s+)?\d{1,3}(?!\d)(?:\s*км\/ч)?|v\s*=\s*\d{1,3}(?!\d)(?:\s*км\/ч)?|(?:iv|4(?:-?[йя])?)\s*(?:ст\.|степен[ьи])|одр|остродефектн[а-яё]*)(?=$|[^а-яё])/i;
+  /(^|[^а-яё])(ограничени[еяюи]|ограничением|ограничений|ограничить(?:\s+до\s+\d{1,3})?|ограничен[аоы]?|огр\.?|ду-?61|(?:выдан[оа]?|выдать|действует)\s+(?:по\s+форме\s+ду-?61\s+)?предупреждени[ея]|предупреждени[ея]\s+(?:о\s+снижении|по\s+скорости|(?:на\s+|до\s+)?\d{1,3}(?!\d)(?:\s*км\/ч)?)|снижени[еяю]\s+скорост[ьи]|снизить\s+скорост|уменьш(?:ить|ение)\s+скорост|(?:выдано|выдать|установить|ввести|введено|следовать|пропуск(?:ать|а)?)\s+(?:поездов\s+)?(?:со\s+скоростью\s+)?(?:до\s+|не\s+более\s+)?\d{1,3}\s*км\/ч|скорост[ьию]\s+(?:(?:движения|поездов|по\s+стрелке|по\s+боковому\s+пути|по\s+пути)\s+)?(?:до\s+|не\s+более\s+)?\d{1,3}(?!\d)(?:\s*км\/ч)?|v\s*=\s*\d{1,3}(?!\d)(?:\s*км\/ч)?|(?:iv|4(?:-?[йя])?)\s*(?:ст\.|степен[ьи])|одр|остродефектн[а-яё]*)(?=$|[^а-яё])/i;
 
 function splitSeverityClauses(lower: string): string[] {
   // Split into sentence/clause units so a negated/non-track phrase in clause 1
@@ -232,6 +237,8 @@ export function detectRemarkSeverity(text: string): RemarkSeverity {
   // Pass 1: check closures across all clauses (highest priority for safety)
   for (const clause of clauses) {
     if (NEGATED_CLOSURE_RE.test(clause)) continue;
+
+    if (PLANNED_WINDOW_CLOSURE_RE.test(clause)) continue;
 
     if (EMERGENCY_CLOSURE_RE.test(clause)) {
       return 'closure';
@@ -313,6 +320,7 @@ export function computeNoteSummary(groups: InspectionGroup[]): NoteSummary {
   let totalRemarks = 0;
   let restrictionsCount = 0;
   let closuresCount = 0;
+  let resolvedCount = 0;
   const objectBreakdown: ObjectBreakdown = {
     switches: 0,
     tracks: 0,
@@ -326,6 +334,7 @@ export function computeNoteSummary(groups: InspectionGroup[]): NoteSummary {
     for (const r of g.remarks) {
       if (!r.text.trim()) continue;
       totalRemarks += 1;
+      if (r.resolved) resolvedCount += 1;
       const sev = detectRemarkSeverity(r.text);
       if (sev === 'closure') closuresCount += 1;
       else if (sev === 'restriction') restrictionsCount += 1;
@@ -338,7 +347,7 @@ export function computeNoteSummary(groups: InspectionGroup[]): NoteSummary {
     }
   }
 
-  return { totalRemarks, restrictionsCount, closuresCount, objectBreakdown };
+  return { totalRemarks, restrictionsCount, closuresCount, resolvedCount, objectBreakdown };
 }
 
 /**
@@ -953,15 +962,21 @@ export function parseDictationToSegments(
     }
   );
 
-  // 3c-2. v3.4.1: Unambiguous nominative object switches mid-stream even WITHOUT comma/period from keyboard dictation
-  // ("...к подушкам башмаков стрелочный перевод №12 ...", "...рихтовка и подбивка 220 км ПК8 ...")
+  // 3c-2. v4.0: Unambiguous nominative object switches mid-stream even WITHOUT comma/period from keyboard dictation
+  // ("...к подушкам башмаков стрелочный перевод №12 ...", "...выплеск 3 шпалы стрелка 12 ...", "...переезд 145 км ...", "...рихтовка и подбивка 220 км ПК8 ...")
   marked = marked.replace(
-    /([,\s]+)((?:стрелочный\s+перевод\s+№\d+[а-яёa-z]?(?:[-\/]\d+)?|СП\s*№\d+[а-яёa-z]?(?:[-\/]\d+)?|\d+\s*км\s+ПК\d+(?:-\d+)?))(?=\s+[а-яёa-z0-9])/gi,
+    new RegExp(
+      `([,\\s]+)((?:стрелочный\\s+перевод\\s+№\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|СП\\s*№\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелка\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|тупик\\s*(?:№\\s*)?\\d+|(?:мост|путепровод|тоннель|труба|переезд)\\s+(?:на\\s+)?\\d+\\s*км(?:\\s+ПК\\d+)?|\\d+(?:-?(?:й|ый|ой))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)путь|\\d+\\s*км\\s+ПК\\d+(?:-\\d+)?))(?=\\s+[а-яёa-z0-9])`,
+      'gi'
+    ),
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 55), offset).trim();
       if (!leftContext) return match;
       // Never split if preceded by a preposition or object-modifying phrase ("на стрелочный перевод", "переводной кривой СП №18")
-      if (/(?:^|[\s,])(?:в|во|на|по|к|от|до|за|у|о|при|перед|через|для|крив[а-яё]*|осмотр[а-яё]*|проверк[а-яё]*|участк[а-яё]*)$/i.test(leftContext)) {
+      if (/(?:^|[\s,])(?:в|во|на|по|к|от|до|за|у|о|при|перед|через|для|осмотр[а-яё]*|проверк[а-яё]*|участк[а-яё]*|и|или)$/i.test(leftContext)) {
+        return match;
+      }
+      if (/^СП(?=$|[^а-яёa-z0-9])/i.test(phrase) && /(?:^|[\s,])крив[а-яё]*$/i.test(leftContext)) {
         return match;
       }
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
@@ -1039,14 +1054,33 @@ export function parseDictationToSegments(
       return;
     }
 
-    results.push({
-      objectName: extracted.objectName,
-      objectType: extracted.objectType,
-      isExplicitSection: isExplicitObject || extracted.isSection,
-      fullNormalizedText: polishRemarkText(cleanBody),
-      remarkText: extracted.remarkText,
-      appliedTerms: corr.appliedTerms,
-    });
+    const remarkPieces = extracted.remarkText
+      ? segmentContinuousRemarks(extracted.remarkText)
+      : [];
+
+    if (remarkPieces.length <= 1) {
+      results.push({
+        objectName: extracted.objectName,
+        objectType: extracted.objectType,
+        isExplicitSection: isExplicitObject || extracted.isSection,
+        fullNormalizedText: polishRemarkText(cleanBody),
+        remarkText: remarkPieces[0] ? polishRemarkText(remarkPieces[0]) : extracted.remarkText,
+        appliedTerms: corr.appliedTerms,
+      });
+    } else {
+      remarkPieces.forEach((piece, pieceIdx) => {
+        const polished = polishRemarkText(piece);
+        if (!polished) return;
+        results.push({
+          objectName: pieceIdx === 0 ? extracted.objectName : null,
+          objectType: pieceIdx === 0 ? extracted.objectType : 'general',
+          isExplicitSection: pieceIdx === 0 ? isExplicitObject || extracted.isSection : false,
+          fullNormalizedText: pieceIdx === 0 ? polishRemarkText(cleanBody) : polished,
+          remarkText: polished,
+          appliedTerms: corr.appliedTerms,
+        });
+      });
+    }
 
     if (extracted.chainedRemainder) {
       pushExtracted(extracted.chainedRemainder, false);
@@ -1080,22 +1114,41 @@ export function appendSegmentsToGroups(
   const addedRemarkIds: string[] = [];
   const addedGroupIds: string[] = [];
 
-  // Track active haul (Перегон) across inline ИССО bridges/culverts (Variant A: chronological order!)
+  // Track active haul (Перегон) & track (Путь) across inline ИССО bridges/culverts and km/PK remarks
   let activeHaulName: string | null = null;
+  let activeTrackName: string | null = null;
   for (const g of groups) {
     const t = g.objectType ?? inferObjectType(g.objectName);
-    if (t === 'haul') activeHaulName = g.objectName;
-    else if (t === 'station') activeHaulName = null;
+    if (t === 'haul') {
+      activeHaulName = g.objectName;
+      activeTrackName = null;
+    } else if (t === 'station') {
+      activeHaulName = null;
+      activeTrackName = null;
+    } else if (t === 'track') {
+      activeTrackName = g.objectName;
+    } else if (t === 'switch') {
+      activeTrackName = null;
+    }
   }
 
   for (const seg of segments) {
     const lastGroup = groups[groups.length - 1];
     const lastType = lastGroup ? (lastGroup.objectType ?? inferObjectType(lastGroup.objectName)) : null;
 
-    // Update haul/station context
+    // Update haul / track / station context
     if (seg.objectName) {
-      if (seg.objectType === 'haul') activeHaulName = seg.objectName;
-      else if (seg.objectType === 'station') activeHaulName = null;
+      if (seg.objectType === 'haul') {
+        activeHaulName = seg.objectName;
+        activeTrackName = null;
+      } else if (seg.objectType === 'station') {
+        activeHaulName = null;
+        activeTrackName = null;
+      } else if (seg.objectType === 'track') {
+        activeTrackName = seg.objectName;
+      } else if (seg.objectType === 'switch') {
+        activeTrackName = null;
+      }
     }
 
     // Rule 1: Inside a switch (СП), "По боковому пути ..." / "По прямому пути ..." stays inside the switch!
@@ -1118,11 +1171,11 @@ export function appendSegmentsToGroups(
       continue;
     }
 
-    // Rule 2: Bare km/PK coordinates inside an active Peregon (Перегон)
-    // - If lastGroup is already that Peregon -> keep as remark inside it
+    // Rule 2: Bare km/PK coordinates inside an active Peregon (Перегон) or active Track ("2-й главный путь")
+    // - If lastGroup is already that Peregon or Track -> keep as remark inside it
     // - If we just passed an ИССО (e.g. Мост) on that Peregon -> start a new chronological continuation block of Peregon below!
-    if (seg.objectType === 'km' && !seg.isExplicitSection && activeHaulName && seg.fullNormalizedText) {
-      if (lastGroup && lastType === 'haul') {
+    if (seg.objectType === 'km' && !seg.isExplicitSection && (activeHaulName || activeTrackName) && seg.fullNormalizedText) {
+      if (lastGroup && (lastType === 'haul' || lastType === 'track')) {
         const newRemark: InspectionRemark = {
           id: generateId(),
           text: seg.fullNormalizedText,
@@ -1133,7 +1186,7 @@ export function appendSegmentsToGroups(
         continue;
       }
 
-      if (lastType === 'isso' || lastType === 'crossing') {
+      if (activeHaulName && (lastType === 'isso' || lastType === 'crossing')) {
         const continuationGroup: InspectionGroup = {
           id: generateId(),
           objectName: activeHaulName,
@@ -1150,6 +1203,45 @@ export function appendSegmentsToGroups(
           createdAt: now,
         };
         continuationGroup.remarks.push(newRemark);
+        addedRemarkIds.push(newRemark.id);
+        continue;
+      }
+    }
+
+    // Rule 2.5: Consecutive pickets on the SAME kilometer ("142 км ПК3" followed by "142 км ПК5")
+    // Group cleanly under "142 км" with "ПК3 — ..." / "ПК5 — ..." instead of spawning 40 separate headers!
+    if (
+      seg.objectType === 'km' &&
+      !seg.isExplicitSection &&
+      lastGroup &&
+      lastType === 'km' &&
+      seg.objectName &&
+      seg.remarkText
+    ) {
+      const segKmMatch = /^(\d+\s*км)(?:\s+(ПК\d+(?:-\d+)?(?:\s+зв\d+)?))?$/i.exec(seg.objectName.trim());
+      const lastKmMatch = /^(\d+\s*км)(?:\s+(ПК\d+(?:-\d+)?(?:\s+зв\d+)?))?$/i.exec(lastGroup.objectName.trim());
+      if (
+        segKmMatch &&
+        lastKmMatch &&
+        segKmMatch[1].toLowerCase() === lastKmMatch[1].toLowerCase() &&
+        segKmMatch[2] &&
+        segKmMatch[2].toLowerCase() !== (lastKmMatch[2] ?? '').toLowerCase()
+      ) {
+        if (lastKmMatch[2]) {
+          const oldPk = lastKmMatch[2];
+          lastGroup.objectName = lastKmMatch[1];
+          lastGroup.remarks = lastGroup.remarks.map((r) =>
+            r.text.trim() && !r.text.startsWith(`${oldPk}`)
+              ? { ...r, text: `${oldPk} — ${r.text}` }
+              : r
+          );
+        }
+        const newRemark: InspectionRemark = {
+          id: generateId(),
+          text: `${segKmMatch[2]} — ${seg.remarkText}`,
+          createdAt: now,
+        };
+        lastGroup.remarks.push(newRemark);
         addedRemarkIds.push(newRemark.id);
         continue;
       }

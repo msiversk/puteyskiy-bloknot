@@ -1,10 +1,12 @@
 import { BASE_WHISPER_RAILWAY_PROMPT, DictionaryRule } from '../data/railwayDictionary';
+import { applyContextSlotFrames } from './contextSlotFrames';
 import {
   cleanKeyboardPausePeriods,
   cleanKeyboardStuttersAndDuplicates,
   cleanMidSentenceCapitals,
   normalizeKeyboardUnicode,
 } from './keyboardHygiene';
+import { normalizeKnownRailwayLatin } from './latinBridge';
 
 export interface CorrectionResult {
   text: string;
@@ -4006,6 +4008,9 @@ export function applyRailwayCorrection(
   // 0.5. Keyboard stutter, false-start & immediate duplicate cleanup ("В ОСТ В острие..." -> "В острие...")
   text = cleanKeyboardStuttersAndDuplicates(text, applied);
 
+  // 0.7. Cross-script Latin acronym / homoglyph normalization ("ARS 4" -> "АРС-4", "KBS" -> "КБС", "P65" -> "Р65")
+  text = normalizeKnownRailwayLatin(text, applied);
+
   // 1. Morphological stem rules (inflection-preserving)
   text = applyMorphologicalStemRules(text, applied);
 
@@ -4029,11 +4034,23 @@ export function applyRailwayCorrection(
   // 2.5. Context-gated anchor collocation + phonetic matching ("износ астрака" -> "износ остряка")
   text = applyAnchorContextRepair(text, applied);
 
+  // 2.8. v4.0 Bi-Directional Context Slot-Filling Frames (Latin WSOY/SV, sandwich recovery, connector cluster, washer modifier)
+  text = applyContextSlotFrames(text, applied);
+
   // 3. Phonetic fuzzy stem repair (catches unforeseen keyboard/ASR typos)
   text = applyPhoneticFuzzyRepair(text, applied);
 
   // 4. Railway numbers, gauges, clusters, and units normalization
   text = normalizeRailwayNumbersAndUnits(text, applied);
+
+  // 4.2. Post-number micro-agreement ("3 переводные брусья" -> "3 переводных бруса")
+  text = text.replace(
+    /(^|[^а-яё0-9])([234])\s+(переводн|мостов|отбойн|охранн)ые\s+брусья(?=$|[^а-яё])/gi,
+    (_m, p1: string, num: string, adjStem: string) => {
+      applied.add(`${num} ${adjStem}ых бруса`);
+      return `${p1}${num} ${adjStem}ых бруса`;
+    }
+  );
 
   // 5. Keyboard pause-period merge & mid-sentence capitalization hygiene (preserving "Там же", objects & acronyms)
   text = cleanKeyboardPausePeriods(text, applied);

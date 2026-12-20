@@ -18,6 +18,8 @@ export interface InspectionRemark {
   editedAt?: number;
   /** Neutral user highlight toggled via long-press or Highlight button */
   highlighted?: boolean;
+  /** Marked as resolved/fixed by foreman after inspection */
+  resolved?: boolean;
 }
 
 export interface InspectionGroup {
@@ -189,8 +191,37 @@ export function formatDefaultDateTitle(timestamp: number): string {
   return `Осмотр ${dateLabel}`;
 }
 
-export function getNoteDisplayTitle(note: Pick<NoteItem, 'title' | 'createdAt'>): string {
-  return note.title.trim() || formatDefaultDateTitle(note.createdAt);
+export function getNoteDisplayTitle(
+  note: Pick<NoteItem, 'title' | 'createdAt'> & { groups?: InspectionGroup[] }
+): string {
+  if (note.title.trim()) return note.title.trim();
+
+  // Smart auto-title by first station / haul / object when user left title empty
+  if (note.groups && note.groups.length > 0) {
+    const stationOrHaul = note.groups.find((g) => {
+      const name = g.objectName.trim();
+      return (
+        name.length > 0 &&
+        (g.objectType === 'station' ||
+          g.objectType === 'haul' ||
+          /^(?:станци[яиею]|ст\.\s|перегон)/i.test(name))
+      );
+    });
+    const leadRaw =
+      stationOrHaul?.objectName.trim() ||
+      note.groups.find((g) => g.objectName.trim().length > 0)?.objectName.trim();
+    if (leadRaw) {
+      const shortLead = leadRaw.replace(/^Станция\s+/i, 'Ст. ');
+      const dateLabel = new Date(note.createdAt).toLocaleDateString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      return `Осмотр — ${shortLead} (${dateLabel})`;
+    }
+  }
+
+  return formatDefaultDateTitle(note.createdAt);
 }
 
 function normalizeNoteRecord(raw: Record<string, unknown>): NoteItem {

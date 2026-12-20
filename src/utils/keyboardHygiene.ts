@@ -46,7 +46,9 @@ const OBJECT_OR_COMMAND_START_RE =
   /^(?:(?:На|По|В)\s+)?(?:Станци[яиею]|Перегон[аеу]?|Стрелочн[а-яё]+\s+перевод|Стрелк[аеу]\s*(?:№|\d)|СП\s*№?\d|Путь\s*(?:№|\d)|Пути\s*(?:№|\d)|\d+-?(?:й|ый|ой|м|му)\s+(?:[а-яё-]+\s+)?пут|\d+\s*км|ПК\d+|Мост|Путепровод|Тоннел|Труб[аеу]|Переезд|Тупик|Съезд|Интервал|Новый\s+объект|Новое\s+место|Новая\s+строка|Следующ|Далее|Дальше)(?=$|[^а-яё])/i;
 
 const MEASUREMENT_NEXT_COMMA_RE =
-  /^(?:Уровень|Ширина|Шаблон|Перекос|Просадка|Уширение|Сужение|Зазор|Износ|Шаг|Понижение|Отставание|Накат|Наплыв|Выплеск|Выкрашивание|Трещина|Смятие|Седловина|Ослаблены|Отсутствуют|Смещение|Провисы|Куст|Неприлегание|Заменить|Установить|Закрепить|Подтянуть|Протянуть|Убрать|Очистить|Выправить|Подбить|Перешить|Добить|Наплавить|Проверить|Отрегулировать)(?=$|[^а-яё])/;
+  // ONLY paired geometry measurements of the SAME track spot ("Ширина колеи 1540 мм. Уровень +20 мм" -> ", уровень +20 мм").
+  // Independent new defects & action verbs ("Выкрашивание", "Понижение", "Заменить") KEEP their period boundary for remark segmentation!
+  /^(?:Уровень|Ширина|Шаблон|Перекос|Просадка|Уширение|Сужение|Зазор)(?=$|[^а-яё])/;
 
 const MEASUREMENT_NEXT_SPACE_RE =
   /^(?:Правый|Левый|Правого|Левого|Правой|Левой|По|В|Во|На|Под|За|Над|От|До|Из|При|Глубиной|Длиной|Высотой|Шириной|Степени|Степень)(?=$|[^а-яё])/;
@@ -82,11 +84,16 @@ function transferInitialCase(fromWord: string, toWord: string): string {
 
 export function isProtectedToken(token: string, leftContext: string): boolean {
   if (!token) return true;
-  if (PROTECTED_ACRONYMS.has(token) || PROTECTED_ACRONYMS.has(token.toUpperCase()) && token === token.toUpperCase() && token.length >= 2) {
+  if (PROTECTED_ACRONYMS.has(token) || (PROTECTED_ACRONYMS.has(token.toUpperCase()) && token === token.toUpperCase() && token.length >= 2)) {
     return true;
   }
-  // 2+ uppercase letters inside token (ПШВ, КБ-65, ЖБР-65ПШ, ПУ-2а, ИССО, БМП, РОЧ)
-  if (/[А-ЯЁA-Z].*[А-ЯЁA-Z]/.test(token)) {
+  // 2+ Cyrillic uppercase letters inside token (ПШВ, КБ-65, ЖБР-65ПШ, ПУ-2а, ИССО, БМП, РОЧ)
+  // NOTE: Unknown Latin CAPS like WSOY / SV are NOT protected so cross-script repair can process them!
+  if (/[А-ЯЁ].*[А-ЯЁ]/.test(token)) {
+    return true;
+  }
+  // Legitimate Latin technical tokens (Roman numerals I..X, GPS, ISO, V)
+  if (/^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|GPS|ISO|PDF|TXT|DOCX)$/.test(token)) {
     return true;
   }
   // Alphanumeric designations (Р65, Н-3, М8, 30Г.1, ПК3)

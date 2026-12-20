@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NoteItem } from '../storage/db';
+import { getNoteDisplayTitle, NoteItem } from '../storage/db';
 import { buildDocxBlob, buildTxtBlob, formatNoteAsPlainText } from './exportNote';
 
 const sampleNote: NoteItem = {
@@ -94,5 +94,61 @@ describe('exportNote', () => {
     expect(raw.includes('\r\n')).toBe(true);
     expect(raw).toContain('[ЗАКРЫТИЕ]');
     expect(raw).toContain('[ОГР]');
+  });
+
+  it('v4.0.0: auto-title from first object, top БДП block, onlyCritical filter, resolved items & tabular DOCX', async () => {
+    // 1. Smart auto-title when title is empty
+    const untitledNote: NoteItem = {
+      ...sampleNote,
+      title: '',
+    };
+    expect(getNoteDisplayTitle(untitledNote)).toContain('Стрелочный перевод №5');
+
+    // 2. Automatic top БДП block in full export
+    const fullTxt = formatNoteAsPlainText(sampleNote, { includeTime: false });
+    expect(fullTxt).toContain('ТРЕБУЕТ НЕМЕДЛЕННЫХ МЕР (БДП):');
+    expect(fullTxt.indexOf('ТРЕБУЕТ НЕМЕДЛЕННЫХ МЕР (БДП):')).toBeLessThan(
+      fullTxt.indexOf('Стрелочный перевод №5:')
+    );
+
+    // 3. onlyCritical filter exports ONLY closures & restrictions
+    const critTxt = formatNoteAsPlainText(sampleNote, { includeTime: false, onlyCritical: true });
+    expect(critTxt).toContain('ТОЛЬКО ОГР И ЗАКРЫТИЯ');
+    expect(critTxt).not.toContain('По ПШ уширение +6 мм');
+    expect(critTxt).toContain('[ОГР]');
+    expect(critTxt).toContain('[ЗАКРЫТИЕ]');
+    expect(critTxt).toContain('Итого выявлено замечаний: 2');
+
+    // 4. Resolved items marked [УСТРАНЕНО] and counted in summary
+    const resolvedNote: NoteItem = {
+      ...sampleNote,
+      groups: [
+        {
+          ...sampleNote.groups[0],
+          remarks: [
+            { ...sampleNote.groups[0].remarks[0], resolved: true },
+            sampleNote.groups[0].remarks[1],
+          ],
+        },
+        sampleNote.groups[1],
+      ],
+    };
+    const resTxt = formatNoteAsPlainText(resolvedNote, { includeTime: false });
+    expect(resTxt).toContain('[УСТРАНЕНО] По ПШ уширение +6 мм');
+    expect(resTxt).toContain('• устранено: 1 из 3');
+
+    // 5. Tabular DOCX (5-column ПУ-28 / work order layout) builds cleanly offline
+    const tableDocx = await buildDocxBlob(resolvedNote, {
+      includeTime: false,
+      asTable: true,
+    });
+    expect(tableDocx.size).toBeGreaterThan(1500);
+
+    const critTableDocx = await buildDocxBlob(resolvedNote, {
+      includeTime: false,
+      onlyCritical: true,
+      asTable: true,
+    });
+    expect(critTableDocx.size).toBeGreaterThan(1500);
   });
 });

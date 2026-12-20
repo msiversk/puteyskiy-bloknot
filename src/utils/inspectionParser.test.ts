@@ -681,28 +681,29 @@ describe('inspectionParser', () => {
       'Ослаблены болты в корневом креплении заменить корневой вкладыш и шплинты на серьгах'
     );
 
-    // 3. Long continuous iPhone stream: splits СП №8 -> СП №3 -> 220 км ПК8, fixes Latin & folk iOS traps + adj-noun counts + "в в горле"
+    // 3. Long continuous iPhone stream: splits СП №8 -> СП №3 (auto-segmented into 5 clean items!) -> 220 км ПК8
     const t3 = parseDictationToSegments(
       'Стрелочный перевод №8 Проверить лапки удержки ими жест стрелковую тягу потянуть рабочую тягу стрелочный перевод №3 пример попы SV 1472 мм шарика 148 мм жлоба в в горле крестовины 46 заменить три переводные брусья на переводной привой сбитая ординаты за крестовины кривой рихтовка отбивка 220 км ПК8 затыки КБС с НКД 2 мм',
       DEFAULT_RAILWAY_RULES,
       true
     );
-    expect(t3.length).toBe(3);
-    expect(t3[0].objectName).toBe('Стрелочный перевод №8');
-    expect(t3[0].remarkText).toBe(
+    const t3Groups = appendSegmentsToGroups([], t3).groups;
+    expect(t3Groups.length).toBe(3);
+    expect(t3Groups[0].objectName).toBe('Стрелочный перевод №8');
+    expect(t3Groups[0].remarks[0].text).toBe(
       'Проверить лапки удержки и межостряковую тягу подтянуть рабочую тягу'
     );
-    expect(t3[1].objectName).toBe('Стрелочный перевод №3');
-    expect(t3[1].remarkText).toContain('Промер по ПШВ 1472 мм');
-    expect(t3[1].remarkText).toContain('шаг остряка 148 мм');
-    expect(t3[1].remarkText).toContain('жёлоба в горле крестовины');
-    expect(t3[1].remarkText).not.toContain('в в горле');
-    expect(t3[1].remarkText).toContain('заменить 3 переводные брусья');
-    expect(t3[1].remarkText).toContain('переводной кривой');
-    expect(t3[1].remarkText).toContain('сбиты ординаты');
-    expect(t3[1].remarkText).toContain('в закрестовинной кривой рихтовка и подбивка');
-    expect(t3[2].objectName).toBe('220 км ПК8');
-    expect(t3[2].remarkText).toBe('В изостыке КБС накат 2 мм');
+    expect(t3Groups[1].objectName).toBe('Стрелочный перевод №3');
+    expect(t3Groups[1].remarks.length).toBe(5);
+    expect(t3Groups[1].remarks[0].text).toContain('Промер по ПШВ 1472 мм');
+    expect(t3Groups[1].remarks[1].text).toContain('Шаг остряка 148 мм');
+    expect(t3Groups[1].remarks[2].text).toContain('Жёлоба в горле крестовины');
+    expect(t3Groups[1].remarks[2].text).not.toContain('в в горле');
+    expect(t3Groups[1].remarks[3].text).toContain('Заменить 3 переводных бруса на переводной кривой');
+    expect(t3Groups[1].remarks[4].text).toContain('Сбиты ординаты');
+    expect(t3Groups[1].remarks[4].text).toContain('в закрестовинной кривой рихтовка и подбивка');
+    expect(t3Groups[2].objectName).toBe('220 км ПК8');
+    expect(t3Groups[2].remarks[0].text).toBe('В изостыке КБС накат 2 мм');
 
     // 4. Track stream: "растянуты стыкового зазор", "ЖБ 65 Щ", "крем на закладные болты", "под рисовые", "на скрепления ARS четыре", "два монорегулятора"
     const t4 = parseDictationToSegments(
@@ -710,11 +711,103 @@ describe('inspectionParser', () => {
       DEFAULT_RAILWAY_RULES,
       true
     );
-    expect(t4[0].objectName).toBe('1-й главный путь');
-    expect(t4[0].remarkText).toContain('растянутый стыковой зазор 24 мм');
-    expect(t4[0].remarkText).toContain('скрепление ЖБР-65Ш');
-    expect(t4[0].remarkText).toContain('протянуть клеммные и закладные болты');
-    expect(t4[0].remarkText).toContain('заменить подрельсовые прокладки');
-    expect(t4[0].remarkText).toContain('на скреплении АРС-4 заменить 2 монорегулятора');
+    const t4Groups = appendSegmentsToGroups([], t4).groups;
+    expect(t4Groups.length).toBe(1);
+    expect(t4Groups[0].objectName).toBe('1-й главный путь');
+    const t4Combined = t4Groups[0].remarks.map((r) => r.text).join(' ');
+    expect(t4Combined.toLowerCase()).toContain('растянутый стыковой зазор 24 мм');
+    expect(t4Combined).toContain('ЖБР-65Ш');
+    expect(t4Combined.toLowerCase()).toContain('протянуть клеммные и закладные болты');
+    expect(t4Combined.toLowerCase()).toContain('заменить подрельсовые прокладки');
+    expect(t4Combined.toLowerCase()).toContain('на скреплении арс-4 заменить 2 монорегулятора');
+  });
+
+  it('v4.0.0: БДП severity repair, full 70-word iPhone stream auto-segmentation, VETO guards, activeTrackName & same-km picket grouping', () => {
+    // 1. Repaired БДП severity + false-closure guards
+    expect(detectRemarkSeverity('Запретить движение по 2 пути до устранения')).toBe('closure');
+    expect(detectRemarkSeverity('Излом накладки в стыке 142 км ПК3')).toBe('closure');
+    expect(detectRemarkSeverity('Излом рабочей тяги на стрелке 4')).toBe('closure');
+    expect(detectRemarkSeverity('Разъединение остряков, запись в ДУ-46')).toBe('closure');
+    expect(detectRemarkSeverity('Выдать предупреждение 25 км/ч по ДУ-61')).toBe('restriction');
+    expect(detectRemarkSeverity('Ограничить до 25 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Замечание не закрыто с прошлой недели')).toBe('normal');
+    expect(detectRemarkSeverity('Дефект не закрыт в книге ПУ-28')).toBe('normal');
+    expect(detectRemarkSeverity('Закрыть перегон на плановое окно')).toBe('normal');
+
+    // 2. Full real 70-word iPhone test stream (Latin WSOY/SV, connector cluster, тарельчатые шайбы, no-comma СП №18)
+    const realStream = parseDictationToSegments(
+      'Стрелочный перевод №3 выкрашивание металла WSOY сердечники крестовины пример попы SV 1472 мм понижение правого остряка против рамного рельса 2,5 мм шарика 148 мм шире контррельса жлоба в в горле крестовины 46 заменить три переводные брусья на переводной привой стрелка 18 сбитая ординаты за крестовины кривой рихтовка отбивка 220 км ПК8 а брюле рисового стыкового приборного и электротяга воссоединить затыки КБС с НКД 2 мм заменить торцевую прокладку и четыре тача четыре шайбы',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const realGroups = appendSegmentsToGroups([], realStream).groups;
+    const sp3 = realGroups.find((g) => g.objectName === 'Стрелочный перевод №3');
+    const sp18 = realGroups.find((g) => g.objectName === 'Стрелочный перевод №18');
+    const km220 = realGroups.find((g) => g.objectName === '220 км ПК8');
+    expect(sp3).toBeTruthy();
+    expect(sp18).toBeTruthy();
+    expect(km220).toBeTruthy();
+    expect(sp3!.remarks.length).toBeGreaterThanOrEqual(5);
+    expect(sp18!.remarks.length).toBeGreaterThanOrEqual(1);
+    expect(km220!.remarks.length).toBeGreaterThanOrEqual(2);
+
+    const sp3All = sp3!.remarks.map((r) => r.text).join(' | ');
+    expect(sp3All.toLowerCase()).toContain('выкрашивание металла в усовике и сердечнике крестовины');
+    expect(sp3All).toContain('ПШВ 1472 мм');
+    expect(sp3All.toLowerCase()).toContain('понижение правого остряка против рамного рельса 2,5 мм');
+    expect(sp3All.toLowerCase()).toContain('шаг остряка 148 мм');
+    expect(sp3All.toLowerCase()).toContain('ширина контррельсового жёлоба в горле крестовины 46 мм');
+    expect(sp3All.toLowerCase()).toContain('заменить 3 переводных бруса на переводной кривой');
+
+    const sp18All = sp18!.remarks.map((r) => r.text).join(' | ');
+    expect(sp18All.toLowerCase()).toContain('сбиты ординаты');
+    expect(sp18All.toLowerCase()).toContain('закрестовинной кривой рихтовка и подбивка');
+
+    const km220All = km220!.remarks.map((r) => r.text).join(' | ');
+    expect(km220All.toLowerCase()).toContain('обрыв рельсового стыкового приварного и электротягового соединителя');
+    expect(km220All).toContain('КБС');
+    expect(km220All.toLowerCase()).toContain('накат 2 мм');
+    expect(km220All.toLowerCase()).toContain('4 тарельчатые шайбы');
+
+    // 3. Period segmentation + VETO guards (must NOT split "Там же", БДП directives, paired geometry, or "и")
+    const withVeto = parseDictationToSegments(
+      'Стрелка 5. Ширина колеи 1540 мм. Уровень +20 мм. Там же выплеск на 3 шпалах. Ограничение скорости 40 км/ч. Понижение остряка 2,5 мм. Заменить 4 болта.',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(withVeto.length).toBe(3);
+    expect(withVeto[0].remarkText).toContain('Ширина колеи 1540 мм, уровень +20 мм');
+    expect(withVeto[0].remarkText).toContain('Там же выплеск на 3 шпалах');
+    expect(withVeto[0].remarkText).toContain('Ограничение скорости 40 км/ч');
+    expect(withVeto[1].remarkText).toContain('Понижение остряка 2,5 мм');
+    expect(withVeto[2].remarkText).toContain('Заменить 4 болта');
+
+    // 4a. Track section keeps km/PK lines grouped under the active track without fragmenting
+    const gTrack = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments(
+        '1-й главный путь 142 км ПК3 просадка 18 мм далее 142 км ПК5 выплеск на 4 шпалах',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+    expect(gTrack.length).toBe(1);
+    expect(gTrack[0].objectName).toBe('1-й главный путь');
+    expect(gTrack[0].remarks.length).toBe(2);
+
+    // 4b. Consecutive standalone pickets on the same km collapse into a single "142 км" group
+    const gKm = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments(
+        '142 км ПК3 просадка 18 мм далее 142 км ПК5 выплеск на 4 шпалах',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+    expect(gKm.length).toBe(1);
+    expect(gKm[0].objectName).toBe('142 км');
+    expect(gKm[0].remarks.length).toBe(2);
+    expect(gKm[0].remarks[0].text).toContain('ПК3 —');
+    expect(gKm[0].remarks[1].text).toContain('ПК5 —');
   });
 });

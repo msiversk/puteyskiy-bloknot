@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronLeft,
   Delete,
   FolderPlus,
@@ -181,6 +182,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const deleteUndoTimerRef = useRef<number | null>(null);
   const hadLiveCommitsRef = useRef(false);
   const activeCursorRef = useRef<number>(0);
+  const editingGroupPrevNameRef = useRef<string>('');
 
   const [isDictating, setIsDictating] = useState(false);
   const [awaitingNewObject, setAwaitingNewObject] = useState(false);
@@ -472,6 +474,41 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     onNotify(nextState ? 'Строка выделена' : 'Выделение снято');
   };
 
+  const toggleRemarkResolved = (groupId: string, remarkId: string) => {
+    let nextState = false;
+    onUpdateNote({
+      groups: note.groups.map((g) => {
+        if (g.id !== groupId) return g;
+        return {
+          ...g,
+          remarks: g.remarks.map((r) => {
+            if (r.id !== remarkId) return r;
+            nextState = !r.resolved;
+            return { ...r, resolved: nextState };
+          }),
+        };
+      }),
+    });
+    setActionRemarkId(null);
+    onNotify(nextState ? 'Отмечено как устранено' : 'Отметка об устранении снята');
+  };
+
+  const findParentSectionName = (targetGroupId: string): string | null => {
+    let currentSection: string | null = null;
+    for (const g of note.groups) {
+      if (g.id === targetGroupId) {
+        const ownType = g.objectType ?? inferObjectType(g.objectName);
+        if (ownType === 'station' || ownType === 'haul') return null;
+        return currentSection;
+      }
+      const t = g.objectType ?? inferObjectType(g.objectName);
+      if ((t === 'station' || t === 'haul') && g.objectName.trim()) {
+        currentSection = g.objectName.trim();
+      }
+    }
+    return null;
+  };
+
   const formatShortNoteContext = () => {
     const d = new Date(note.createdAt);
     const dd = String(d.getDate()).padStart(2, '0');
@@ -491,8 +528,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
     const sev = detectRemarkSeverity(cleanText);
     const sevTag = sev === 'closure' ? '[ЗАКРЫТИЕ] ' : sev === 'restriction' ? '[ОГР] ' : '';
+    const parentSection = findParentSectionName(group.id);
     const obj = group.objectName.trim();
-    const body = obj ? `${obj} — ${sevTag}${cleanText}` : `${sevTag}${cleanText}`;
+    const fullObj = parentSection && obj ? `${parentSection} · ${obj}` : obj || parentSection || '';
+    const body = fullObj ? `${fullObj} — ${sevTag}${cleanText}` : `${sevTag}${cleanText}`;
     const text = `${formatShortNoteContext()}\n${body}`;
     const res = await sharePlainTextSnippet(text);
     if (res === 'copied') {
@@ -505,8 +544,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const handleShareSingleGroup = async (group: InspectionGroup) => {
     setActionGroupId(null);
     const header = group.objectName.trim();
+    const parentSection = findParentSectionName(group.id);
     const lines: string[] = [formatShortNoteContext()];
-    if (header) lines.push(`${header}:`);
+    if (parentSection && header) {
+      lines.push(`${parentSection} · ${header}:`);
+    } else if (header) {
+      lines.push(`${header}:`);
+    }
     let count = 0;
     group.remarks.forEach((r) => {
       const t = r.text.trim();
@@ -670,6 +714,45 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onUpdateNote({ groups: cleanedGroups });
       setEditingRemarkId(null);
       e.currentTarget.blur();
+      return;
+    }
+
+    // Split remark cleanly at cursor position if Enter is pressed in the middle of the text (like native Notes!)
+    const selStart = e.currentTarget.selectionStart ?? remark.text.length;
+    const selEnd = e.currentTarget.selectionEnd ?? remark.text.length;
+    const before = remark.text.slice(0, selStart).replace(/[\s,;:—–-]+$/, '').trim();
+    const afterRaw = remark.text.slice(selEnd).replace(/^[\s,;:—–-]+/, '').trim();
+    if (before && afterRaw) {
+      const afterText = /^[а-яё]/.test(afterRaw[0])
+        ? afterRaw[0].toUpperCase() + afterRaw.slice(1)
+        : afterRaw;
+      const now = Date.now();
+      const splitRemark: InspectionRemark = {
+        id: generateId(),
+        text: afterText,
+        createdAt: now,
+      };
+      const nextGroups = note.groups.map((g) => {
+        if (g.id !== group.id) return g;
+        const idx = g.remarks.findIndex((r) => r.id === remark.id);
+        if (idx === -1) return g;
+        const copy = [...g.remarks];
+        copy[idx] = updateRemarkWithGrace(remark, before);
+        copy.splice(idx + 1, 0, splitRemark);
+        return { ...g, remarks: copy };
+      });
+      flushSync(() => {
+        onUpdateNote({ groups: nextGroups });
+        setEditingGroupId(null);
+        setActionRemarkId(null);
+        setActionGroupId(null);
+        setEditingRemarkId(splitRemark.id);
+      });
+      const el = remarkInputRefs.current.get(splitRemark.id);
+      if (el) {
+        el.focus();
+        el.setSelectionRange(0, 0);
+      }
       return;
     }
 
@@ -977,6 +1060,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   });
   const canUndo = undoSnapshot?.noteId === note.id && !isDictating;
   const hasDraftText = dictationDraft.length > 0;
+  const currentTargetObjectName =
+    note.groups.length > 0 ? note.groups[note.groups.length - 1].objectName.trim() : '';
   const groupPendingDelete = confirmDeleteGroupId
     ? note.groups.find((g) => g.id === confirmDeleteGroupId) ?? null
     : null;
@@ -1126,7 +1211,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 const isEditingHeader = !isDictating && editingGroupId === group.id;
                 const isHeaderMenuOpen = !isDictating && actionGroupId === group.id;
                 const showHeader =
-                  Boolean(group.objectName.trim()) || isEditingHeader || isHeaderMenuOpen;
+                  Boolean(group.objectName.trim()) ||
+                  isEditingHeader ||
+                  isHeaderMenuOpen ||
+                  (note.groups.length > 1 && idx > 0);
 
                 return (
                   <section
@@ -1173,6 +1261,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               setActionGroupId(null);
                               return;
                             }
+                            editingGroupPrevNameRef.current = group.objectName.trim();
                             flushSync(() => {
                               setEditingRemarkId(null);
                               setEditingGroupId(group.id);
@@ -1198,7 +1287,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               value={group.objectName}
                               placeholder="Стрелка №…, путь, тупик, мост…"
                               onChange={(e) => handleRenameGroup(group.id, e.target.value)}
-                              onBlur={() => setEditingGroupId(null)}
+                              onBlur={() => {
+                                if (
+                                  !group.objectName.trim() &&
+                                  editingGroupPrevNameRef.current &&
+                                  group.remarks.some((r) => r.text.trim())
+                                ) {
+                                  handleRenameGroup(group.id, editingGroupPrevNameRef.current);
+                                }
+                                setEditingGroupId(null);
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.currentTarget.blur();
@@ -1206,7 +1304,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               }}
                             />
                           ) : (
-                            <div className="plain-obj-title">{group.objectName.trim()}</div>
+                            <div
+                              className={`plain-obj-title ${
+                                !group.objectName.trim() ? 'is-placeholder' : ''
+                              }`}
+                            >
+                              {group.objectName.trim() || 'Без названия (нажмите, чтобы назвать)'}
+                            </div>
                           )}
                         </div>
 
@@ -1269,6 +1373,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               isClosure ? 'is-closure' : '',
                               isRestriction ? 'is-restriction' : '',
                               remark.highlighted ? 'highlighted' : '',
+                              remark.resolved ? 'resolved' : '',
                               isMenuOpen ? 'menu-open' : '',
                               isEditingThis ? 'editing' : '',
                             ]
@@ -1364,6 +1469,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               >
                                 <button
                                   type="button"
+                                  className={`mini-btn ${remark.resolved ? 'resolved-on' : ''}`}
+                                  onClick={() => toggleRemarkResolved(group.id, remark.id)}
+                                >
+                                  <CheckCircle2 size={15} />
+                                  {remark.resolved ? 'Вернуть' : 'Устранено'}
+                                </button>
+                                <button
+                                  type="button"
                                   className={`mini-btn ${remark.highlighted ? 'highlight-on' : ''}`}
                                   onClick={() => toggleRemarkHighlight(group.id, remark.id)}
                                 >
@@ -1437,6 +1550,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                   • с закрытием: <strong>{summary.closuresCount}</strong>
                 </div>
               )}
+              {summary.resolvedCount > 0 && (
+                <div className="plain-summary-flag resolved">
+                  • устранено: <strong>{summary.resolvedCount}</strong> из {summary.totalRemarks}
+                </div>
+              )}
             </footer>
           )}
         </article>
@@ -1452,9 +1570,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <div className="offline-dict-head">
               <div
                 className={`offline-dict-label ${awaitingNewObject ? 'awaiting' : ''}`}
+                title={
+                  awaitingNewObject
+                    ? 'Новый объект'
+                    : currentTargetObjectName
+                      ? `В объект: ${currentTargetObjectName}`
+                      : 'Диктовка (офлайн)'
+                }
               >
                 <span className={`offline-dict-dot ${awaitingNewObject ? 'awaiting' : ''}`} />
-                <span>{awaitingNewObject ? 'Новый объект' : 'Диктовка (офлайн)'}</span>
+                <span className="offline-dict-label-text">
+                  {awaitingNewObject
+                    ? 'Новый объект'
+                    : currentTargetObjectName
+                      ? `В объект: ${currentTargetObjectName}`
+                      : 'Диктовка (офлайн)'}
+                </span>
               </div>
 
               <div className="offline-dict-actions">

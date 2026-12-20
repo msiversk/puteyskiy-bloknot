@@ -3528,7 +3528,40 @@ button {
   color: #0f766e;
   letter-spacing: 0.01em;
   min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.offline-dict-label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.plain-obj-title.is-placeholder {
+  color: var(--text-faint);
+  font-weight: 600;
+  font-style: italic;
+}
+
+.plain-remark-row.resolved .plain-remark-text {
+  text-decoration: line-through;
+  opacity: 0.54;
+}
+
+.plain-remark-row.resolved .plain-remark-num {
+  opacity: 0.54;
+}
+
+.mini-btn.resolved-on {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+}
+
+.plain-summary-flag.resolved {
+  color: #15803d;
+  font-weight: 600;
 }
 
 .offline-dict-label.awaiting {

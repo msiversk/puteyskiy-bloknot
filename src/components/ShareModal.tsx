@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Clock, Copy, Download, FileText, Loader2, Share2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Clock, Copy, Download, FileText, Loader2, Share2, Table2, X } from 'lucide-react';
 import { getNoteDisplayTitle, NoteItem } from '../storage/db';
 import {
   copyTextToClipboard,
@@ -8,6 +8,7 @@ import {
   triggerBlobDownload,
   warmupExportDeps,
 } from '../utils/exportNote';
+import { computeNoteSummary } from '../utils/inspectionParser';
 
 interface ShareModalProps {
   note: NoteItem;
@@ -25,15 +26,21 @@ interface PreparedFileState {
 export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify }) => {
   // Always OFF by default per user requirement
   const [includeTime, setIncludeTime] = useState(false);
+  const [onlyCritical, setOnlyCritical] = useState(false);
+  const [asTable, setAsTable] = useState(false);
   const [busyFormat, setBusyFormat] = useState<'pdf' | 'docx' | 'txt' | null>(null);
   const [preparedFile, setPreparedFile] = useState<PreparedFileState | null>(null);
+
+  const summary = useMemo(() => computeNoteSummary(note.groups), [note.groups]);
+  const hasCritical = summary.closuresCount + summary.restrictionsCount > 0;
+  const exportOpts = { includeTime, onlyCritical: hasCritical && onlyCritical, asTable };
 
   useEffect(() => {
     warmupExportDeps();
   }, []);
 
   const handleShareText = async () => {
-    const text = formatNoteAsPlainText(note, { includeTime });
+    const text = formatNoteAsPlainText(note, exportOpts);
     if (navigator.share) {
       try {
         await navigator.share({
@@ -57,7 +64,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
   };
 
   const handleCopyText = async () => {
-    const text = formatNoteAsPlainText(note, { includeTime });
+    const text = formatNoteAsPlainText(note, exportOpts);
     const ok = await copyTextToClipboard(text);
     if (ok) {
       onNotify('Текст осмотра скопирован');
@@ -71,7 +78,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
     setBusyFormat(format);
     setPreparedFile(null);
     try {
-      const result = await exportNoteFile(note, format, { includeTime });
+      const result = await exportNoteFile(note, format, exportOpts);
       if (result.status === 'cancelled') {
         return;
       }
@@ -183,7 +190,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
             </div>
           )}
 
-          <div className="card-box">
+          <div className="card-box" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="toggle-row">
               <div className="toggle-text">
                 <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -191,7 +198,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
                   Включить время выявления
                 </strong>
                 <span>
-                  Добавит время [ЧЧ:ММ] и пометку ред. к каждому замечанию в документе
+                  Добавит время [ЧЧ:ММ] и пометку ред. к каждому замечанию
                 </span>
               </div>
               <button
@@ -202,6 +209,70 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
                   setPreparedFile(null);
                 }}
                 aria-label="Включить время выявления"
+              />
+            </div>
+
+            {hasCritical && (
+              <div
+                className="toggle-row"
+                style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}
+              >
+                <div className="toggle-text">
+                  <strong
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      color: 'var(--danger)',
+                    }}
+                  >
+                    <AlertTriangle size={15} />
+                    Только ОГР и закрытия
+                  </strong>
+                  <span>
+                    Выжимка для ПЧД/ДСП (
+                    {[
+                      summary.closuresCount > 0 ? `закр.: ${summary.closuresCount}` : '',
+                      summary.restrictionsCount > 0 ? `ОГР: ${summary.restrictionsCount}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    )
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`switch ${onlyCritical ? 'on' : ''}`}
+                  onClick={() => {
+                    setOnlyCritical((v) => !v);
+                    setPreparedFile(null);
+                  }}
+                  aria-label="Только ОГР и закрытия"
+                />
+              </div>
+            )}
+
+            <div
+              className="toggle-row"
+              style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}
+            >
+              <div className="toggle-text">
+                <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Table2 size={15} />
+                  Оформить таблицей (для ПУ-28 / наряда)
+                </strong>
+                <span>
+                  Графы «Объект», «Неисправность», «БДП», «Срок / Отметка» в PDF и Word
+                </span>
+              </div>
+              <button
+                type="button"
+                className={`switch ${asTable ? 'on' : ''}`}
+                onClick={() => {
+                  setAsTable((v) => !v);
+                  setPreparedFile(null);
+                }}
+                aria-label="Оформить таблицей"
               />
             </div>
           </div>

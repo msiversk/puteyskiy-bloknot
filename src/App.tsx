@@ -46,12 +46,11 @@ const ShareModal = lazy(() =>
 export const App: React.FC = () => {
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
-  const [newlyCreatedNoteId, setNewlyCreatedNoteId] = useState<string | null>(null);
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [openModal, setOpenModal] = useState<'settings' | 'share' | null>(null);
   const [shareNoteId, setShareNoteId] = useState<string | null>(null);
   const [deleteConfirmNoteId, setDeleteConfirmNoteId] = useState<string | null>(null);
@@ -304,15 +303,14 @@ export const App: React.FC = () => {
     }
     setNotes((prev) => [fresh, ...prev]);
     setActiveNoteId(fresh.id);
-    setNewlyCreatedNoteId(fresh.id);
-    setUndoSnapshot(null);
+    setUndoStack([]);
     setMobileEditorOpen(true);
   };
 
   const handleUpdateNote = useCallback(
     (noteId: string, patch: Partial<NoteItem>, options?: { preserveUndo?: boolean }) => {
       if (!options?.preserveUndo) {
-        setUndoSnapshot((prev) => (prev?.noteId === noteId ? null : prev));
+        setUndoStack((prev) => prev.filter((item) => item.noteId !== noteId));
       }
       setNotes((prev) => {
         const isPinOnly = Object.keys(patch).length === 1 && 'pinned' in patch;
@@ -354,7 +352,7 @@ export const App: React.FC = () => {
     }
     // Always sync internal backup snapshot (including empty []) so deleted notes never resurrect on reload!
     void saveAutoBackupSnapshot(remaining);
-    if (undoSnapshot?.noteId === noteId) setUndoSnapshot(null);
+    setUndoStack((prev) => prev.filter((item) => item.noteId !== noteId));
     notify('Осмотр удалён');
   };
 
@@ -459,12 +457,27 @@ export const App: React.FC = () => {
         if (segments[0].objectName) {
           segments[0] = { ...segments[0], isExplicitSection: true };
         } else if (segments[0].remarkText) {
-          segments[0] = {
-            ...segments[0],
-            objectName: segments[0].remarkText,
-            remarkText: '',
-            isExplicitSection: true,
-          };
+          // Split custom non-dictionary object header + defect on first ",", ".", "—", or ":"
+          // e.g. "Южная горловина, ослабли стыковые болты" -> header "Южная горловина" + remark "Ослабли стыковые болты"
+          const rawFirst = segments[0].remarkText.trim();
+          const splitMatch = /^([^.,:—–-]{2,64})\s*[.,:—–-]\s+(.+)$/.exec(rawFirst);
+          if (splitMatch && splitMatch[2].trim()) {
+            const rest = splitMatch[2].trim();
+            const capRest = /^[а-яё]/.test(rest[0]) ? rest[0].toUpperCase() + rest.slice(1) : rest;
+            segments[0] = {
+              ...segments[0],
+              objectName: splitMatch[1].trim(),
+              remarkText: capRest,
+              isExplicitSection: true,
+            };
+          } else {
+            segments[0] = {
+              ...segments[0],
+              objectName: rawFirst,
+              remarkText: '',
+              isExplicitSection: true,
+            };
+          }
         }
       }
 
@@ -478,22 +491,15 @@ export const App: React.FC = () => {
       // Flush immediately after voice dictation so sudden mobile app swipe-close never loses spoken remarks
       window.setTimeout(() => flushPendingSaves(), 0);
 
-      // Preserve the initial pre-session snapshot across multi-commit dictation sessions so Undo reverts the whole session!
-      setUndoSnapshot((prev) => {
-        if (
-          options?.sessionId &&
-          prev &&
-          prev.noteId === currentNote.id &&
-          prev.sessionId === options.sessionId
-        ) {
-          return prev;
-        }
-        return {
+      // Push per-commit snapshot (last 5 commits) so Undo reverts ONLY the last added item, never wiping 12 items at once!
+      setUndoStack((prev) => [
+        ...prev.filter((item) => item.noteId === currentNote.id).slice(-4),
+        {
           noteId: currentNote.id,
           sessionId: options?.sessionId,
           previousGroups: prevGroupsCopy,
-        };
-      });
+        },
+      ]);
 
       if (options?.silent) return;
 
@@ -511,10 +517,17 @@ export const App: React.FC = () => {
   );
 
   const handleUndoLastDictation = () => {
-    if (!undoSnapshot || !activeNote || undoSnapshot.noteId !== activeNote.id) return;
-    handleUpdateNote(activeNote.id, { groups: undoSnapshot.previousGroups });
-    setUndoSnapshot(null);
-    notify('Последняя диктовка отменена');
+    if (!activeNote) return;
+    const noteUndoItems = undoStack.filter((item) => item.noteId === activeNote.id);
+    if (noteUndoItems.length === 0) return;
+    const last = noteUndoItems[noteUndoItems.length - 1];
+    handleUpdateNote(activeNote.id, { groups: last.previousGroups }, { preserveUndo: true });
+    setUndoStack((prev) => {
+      const idx = prev.lastIndexOf(last);
+      if (idx === -1) return prev;
+      return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
+    notify('Последний шаг диктовки отменён');
   };
 
   return (
@@ -697,7 +710,6 @@ export const App: React.FC = () => {
                   openTimerRef.current = window.setTimeout(() => {
                     openTimerRef.current = null;
                     setActiveNoteId(note.id);
-                    setNewlyCreatedNoteId(null);
                     setSelectedListNoteId(null);
                     setOpeningNoteId(null);
                     setMobileEditorOpen(true);
@@ -753,13 +765,15 @@ export const App: React.FC = () => {
         {activeNote ? (
           <NoteEditor
             note={activeNote}
-            autoFocusTitle={newlyCreatedNoteId === activeNote.id}
+            autoFocusTitle={false}
             isEditorVisible={mobileEditorOpen || isDesktopViewport}
             fontSize={settings.fontSize}
             soundVolume={settings.soundVolume}
             vibrationEnabled={settings.vibrationEnabled}
             keepScreenAwake={settings.keepScreenAwake}
-            undoSnapshot={undoSnapshot}
+            undoSnapshot={
+              undoStack.filter((item) => item.noteId === activeNote.id).slice(-1)[0] ?? null
+            }
             onBack={() => setMobileEditorOpen(false)}
             onUpdateNote={(patch) => handleUpdateNote(activeNote.id, patch)}
             onRequestDeleteNote={() => setDeleteConfirmNoteId(activeNote.id)}
