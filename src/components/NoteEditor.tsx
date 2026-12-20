@@ -1,15 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
+  AlertTriangle,
   ChevronLeft,
   Delete,
-  FileText,
   FolderPlus,
   Highlighter,
   Keyboard,
   Mic,
   MoreVertical,
-  Pencil,
   Pin,
   Plus,
   Share2,
@@ -29,15 +28,16 @@ import {
   updateRemarkWithGrace,
 } from '../storage/db';
 import { formatDuration, playRecordBeep, prepareBeepAudio } from '../utils/audio';
+import { sharePlainTextSnippet } from '../utils/exportNote';
 import { triggerHaptic } from '../utils/haptics';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
+  formatObjectBreakdownLine,
   formatTimeHM,
 } from '../utils/inspectionParser';
 import { LiveSpeechSession, startLiveSpeech } from '../utils/liveSpeech';
 import { useScreenWakeLock } from '../utils/wakeLock';
-import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 export interface UndoSnapshot {
   noteId: string;
@@ -66,8 +66,17 @@ interface NoteEditorProps {
   onNotify: (msg: string) => void;
 }
 
+function pluralizeRemarksRu(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${count} замечаний`;
+  if (mod10 === 1) return `${count} замечание`;
+  if (mod10 >= 2 && mod10 <= 4) return `${count} замечания`;
+  return `${count} замечаний`;
+}
+
 /**
- * Auto-growing textarea with ResizeObserver mounted ONCE.
+ * Auto-growing textarea with ResizeObserver mounted ONCE and Enter-key support.
  */
 const AutoTextarea: React.FC<{
   value: string;
@@ -75,9 +84,10 @@ const AutoTextarea: React.FC<{
   placeholder?: string;
   fontSize: FontSizeMode;
   onChange: (val: string) => void;
-  onFocus?: () => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onBlur?: () => void;
   textareaRef?: (el: HTMLTextAreaElement | null) => void;
-}> = ({ value, disabled, placeholder, fontSize, onChange, onFocus, textareaRef }) => {
+}> = ({ value, disabled, placeholder, fontSize, onChange, onKeyDown, onBlur, textareaRef }) => {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
 
   const resize = () => {
@@ -109,10 +119,12 @@ const AutoTextarea: React.FC<{
       }}
       className="remark-input"
       rows={1}
+      enterKeyHint="next"
       value={value}
       disabled={disabled}
       placeholder={placeholder}
-      onFocus={onFocus}
+      onKeyDown={onKeyDown}
+      onBlur={onBlur}
       onChange={(e) => onChange(e.target.value)}
     />
   );
@@ -148,6 +160,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const cancelConfirmTimerRef = useRef<number | null>(null);
   const deleteHoldTimeoutRef = useRef<number | null>(null);
   const deleteHoldIntervalRef = useRef<number | null>(null);
+  const deleteUndoTimerRef = useRef<number | null>(null);
   const hadLiveCommitsRef = useRef(false);
 
   const [isRecording, setIsRecording] = useState(false);
@@ -157,6 +170,21 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [liveConfirmed, setLiveConfirmed] = useState('');
   const [liveInterim, setLiveInterim] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
+
+  const [keyboardModalOpen, setKeyboardModalOpen] = useState(false);
+  const [keyboardDraft, setKeyboardDraft] = useState('');
+
+  // Inline editing & long-press action bar state
+  const [editingRemarkId, setEditingRemarkId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [actionRemarkId, setActionRemarkId] = useState<string | null>(null);
+  const [actionGroupId, setActionGroupId] = useState<string | null>(null);
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
+  const [deletedUndo, setDeletedUndo] = useState<{
+    label: string;
+    previousGroups: InspectionGroup[];
+  } | null>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
 
   // Fresh refs for async live-speech callbacks (auto-commit on pause, 2-min auto-stop)
   const awaitingNewObjectRef = useRef(awaitingNewObject);
@@ -170,22 +198,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
-  const [keyboardModalOpen, setKeyboardModalOpen] = useState(false);
-  const [keyboardDraft, setKeyboardDraft] = useState('');
-  const [docModalOpen, setDocModalOpen] = useState(false);
-
-  const [selectedRemarkId, setSelectedRemarkId] = useState<string | null>(null);
-  const [editingRemarkId, setEditingRemarkId] = useState<string | null>(null);
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
-  const [overflowOpen, setOverflowOpen] = useState(false);
-
   const dismissAllEditing = () => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     setEditingRemarkId(null);
-    setSelectedRemarkId(null);
     setEditingGroupId(null);
+    setActionRemarkId(null);
+    setActionGroupId(null);
     setOverflowOpen(false);
   };
 
@@ -199,8 +219,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (
       isRecording ||
       keyboardModalOpen ||
-      docModalOpen ||
       overflowOpen ||
+      confirmDeleteGroupId ||
       (typeof window !== 'undefined' && window.innerWidth >= 860) ||
       !e.touches ||
       e.touches.length !== 1
@@ -272,9 +292,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, [autoFocusTitle, note.id, note.title]);
 
   useEffect(() => {
-    setSelectedRemarkId(null);
     setEditingRemarkId(null);
     setEditingGroupId(null);
+    setActionRemarkId(null);
+    setActionGroupId(null);
+    setConfirmDeleteGroupId(null);
+    setDeletedUndo(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
@@ -302,6 +325,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         window.clearInterval(deleteHoldIntervalRef.current);
         deleteHoldIntervalRef.current = null;
       }
+      if (deleteUndoTimerRef.current) {
+        window.clearTimeout(deleteUndoTimerRef.current);
+        deleteUndoTimerRef.current = null;
+      }
       if (speechSessionRef.current) {
         const leftover = speechSessionRef.current.stop();
         speechSessionRef.current = null;
@@ -327,6 +354,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, [isRecording, liveConfirmed, liveInterim, note.groups.length]);
 
   const summary = useMemo(() => computeNoteSummary(note.groups), [note.groups]);
+  const breakdownLine = useMemo(() => formatObjectBreakdownLine(summary), [summary]);
 
   const numberedGroups = useMemo(() => {
     let counter = 0;
@@ -346,7 +374,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     return numberedGroups.slice(-2);
   }, [isRecording, numberedGroups]);
 
-  // ---------- LONG-PRESS NEUTRAL HIGHLIGHT ----------
+  // ---------- LONG-PRESS ACTION MENU (480ms, NO iOS LOUPE!) ----------
 
   const startLongPress = (e: React.PointerEvent, onTrigger: () => void) => {
     if (isRecording) return;
@@ -356,9 +384,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       longPressFiredRef.current = true;
-      triggerHaptic(20, vibrationEnabled);
+      triggerHaptic(22, vibrationEnabled);
       onTrigger();
-    }, 520);
+    }, 480);
   };
 
   const moveLongPress = (e: React.PointerEvent) => {
@@ -379,6 +407,28 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     longPressStartPos.current = null;
   };
 
+  const showDeleteUndo = (label: string, previousGroups: InspectionGroup[]) => {
+    if (deleteUndoTimerRef.current) {
+      window.clearTimeout(deleteUndoTimerRef.current);
+    }
+    setDeletedUndo({ label, previousGroups });
+    deleteUndoTimerRef.current = window.setTimeout(() => {
+      deleteUndoTimerRef.current = null;
+      setDeletedUndo(null);
+    }, 5500);
+  };
+
+  const handleRestoreDeleted = () => {
+    if (!deletedUndo) return;
+    if (deleteUndoTimerRef.current) {
+      window.clearTimeout(deleteUndoTimerRef.current);
+      deleteUndoTimerRef.current = null;
+    }
+    onUpdateNote({ groups: deletedUndo.previousGroups });
+    setDeletedUndo(null);
+    onNotify('Удаление отменено');
+  };
+
   // ---------- GROUP & REMARK MUTATIONS ----------
 
   const toggleGroupHighlight = (groupId: string) => {
@@ -389,7 +439,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         g.id === groupId ? { ...g, highlighted: nextState } : g
       ),
     });
-    onNotify(nextState ? 'Блок выделен' : 'Выделение блока снято');
+    setActionGroupId(null);
+    onNotify(nextState ? 'Объект выделен' : 'Выделение объекта снято');
   };
 
   const toggleRemarkHighlight = (groupId: string, remarkId: string) => {
@@ -407,7 +458,46 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         };
       }),
     });
-    onNotify(nextState ? 'Замечание выделено' : 'Выделение снято');
+    setActionRemarkId(null);
+    onNotify(nextState ? 'Строка выделена' : 'Выделение снято');
+  };
+
+  const handleShareSingleRemark = async (group: InspectionGroup, remark: InspectionRemark) => {
+    setActionRemarkId(null);
+    const obj = group.objectName.trim();
+    const text = obj ? `${obj} — ${remark.text.trim()}` : remark.text.trim();
+    if (!text) {
+      onNotify('Строка пустая');
+      return;
+    }
+    const res = await sharePlainTextSnippet(text);
+    if (res === 'copied') {
+      onNotify('Замечание скопировано в буфер');
+    } else if (res === 'failed') {
+      onNotify('Не удалось поделиться строкой');
+    }
+  };
+
+  const handleShareSingleGroup = async (group: InspectionGroup) => {
+    setActionGroupId(null);
+    const header = group.objectName.trim();
+    const lines: string[] = [];
+    if (header) lines.push(`${header}:`);
+    group.remarks.forEach((r, i) => {
+      const t = r.text.trim();
+      if (t) lines.push(`${i + 1}. ${t}`);
+    });
+    const text = lines.join('\n').trim();
+    if (!text) {
+      onNotify('В этом объекте пока нет текста');
+      return;
+    }
+    const res = await sharePlainTextSnippet(text);
+    if (res === 'copied') {
+      onNotify('Объект скопирован в буфер');
+    } else if (res === 'failed') {
+      onNotify('Не удалось поделиться объектом');
+    }
   };
 
   const handleRenameGroup = (groupId: string, objectName: string) => {
@@ -431,6 +521,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleDeleteRemark = (groupId: string, remarkId: string) => {
+    const snapshot = note.groups.map((g) => ({
+      ...g,
+      remarks: g.remarks.map((r) => ({ ...r })),
+    }));
     const nextGroups = note.groups
       .map((g) =>
         g.id === groupId
@@ -439,16 +533,41 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       )
       .filter((g) => g.remarks.length > 0 || g.objectName.trim().length > 0);
     onUpdateNote({ groups: nextGroups });
-    if (selectedRemarkId === remarkId) setSelectedRemarkId(null);
+    if (actionRemarkId === remarkId) setActionRemarkId(null);
     if (editingRemarkId === remarkId) setEditingRemarkId(null);
+    showDeleteUndo('Строка удалена', snapshot);
   };
 
-  const handleDeleteGroup = (groupId: string) => {
-    onUpdateNote({ groups: note.groups.filter((g) => g.id !== groupId) });
-    if (editingGroupId === groupId) setEditingGroupId(null);
+  const handleRequestDeleteGroup = (group: InspectionGroup) => {
+    setActionGroupId(null);
+    const nonEmptyCount = group.remarks.filter((r) => r.text.trim().length > 0).length;
+    if (nonEmptyCount > 0) {
+      setConfirmDeleteGroupId(group.id);
+      return;
+    }
+    const snapshot = note.groups.map((g) => ({
+      ...g,
+      remarks: g.remarks.map((r) => ({ ...r })),
+    }));
+    onUpdateNote({ groups: note.groups.filter((g) => g.id !== group.id) });
+    if (editingGroupId === group.id) setEditingGroupId(null);
+    showDeleteUndo('Объект удалён', snapshot);
   };
 
-  const handleAddManualRemark = (targetGroupId?: string) => {
+  const handleConfirmDeleteGroup = () => {
+    if (!confirmDeleteGroupId) return;
+    const targetId = confirmDeleteGroupId;
+    const snapshot = note.groups.map((g) => ({
+      ...g,
+      remarks: g.remarks.map((r) => ({ ...r })),
+    }));
+    setConfirmDeleteGroupId(null);
+    onUpdateNote({ groups: note.groups.filter((g) => g.id !== targetId) });
+    if (editingGroupId === targetId) setEditingGroupId(null);
+    showDeleteUndo('Объект удалён', snapshot);
+  };
+
+  const handleAddManualRemark = (targetGroupId?: string, afterRemarkId?: string) => {
     const now = Date.now();
     const newRemark: InspectionRemark = {
       id: generateId(),
@@ -458,9 +577,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
     let nextGroups: InspectionGroup[];
     if (targetGroupId) {
-      nextGroups = note.groups.map((g) =>
-        g.id === targetGroupId ? { ...g, remarks: [...g.remarks, newRemark] } : g
-      );
+      nextGroups = note.groups.map((g) => {
+        if (g.id !== targetGroupId) return g;
+        if (!afterRemarkId) {
+          return { ...g, remarks: [...g.remarks, newRemark] };
+        }
+        const idx = g.remarks.findIndex((r) => r.id === afterRemarkId);
+        if (idx === -1) return { ...g, remarks: [...g.remarks, newRemark] };
+        const copy = [...g.remarks];
+        copy.splice(idx + 1, 0, newRemark);
+        return { ...g, remarks: copy };
+      });
     } else if (note.groups.length > 0) {
       const lastIdx = note.groups.length - 1;
       nextGroups = note.groups.map((g, idx) =>
@@ -477,16 +604,43 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       ];
     }
 
-    onUpdateNote({ groups: nextGroups });
     flushSync(() => {
+      onUpdateNote({ groups: nextGroups });
       setEditingGroupId(null);
-      setSelectedRemarkId(newRemark.id);
+      setActionRemarkId(null);
+      setActionGroupId(null);
       setEditingRemarkId(newRemark.id);
     });
     const el = remarkInputRefs.current.get(newRemark.id);
     if (el) {
       el.focus();
     }
+  };
+
+  const handleRemarkKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
+    group: InspectionGroup,
+    remark: InspectionRemark
+  ) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault();
+
+    // On an empty remark line -> close keyboard cleanly instead of spawning endless empty numbers
+    if (!remark.text.trim()) {
+      const cleanedGroups = note.groups
+        .map((g) =>
+          g.id === group.id
+            ? { ...g, remarks: g.remarks.filter((r) => r.id !== remark.id) }
+            : g
+        )
+        .filter((g) => g.remarks.length > 0 || g.objectName.trim().length > 0);
+      onUpdateNote({ groups: cleanedGroups });
+      setEditingRemarkId(null);
+      e.currentTarget.blur();
+      return;
+    }
+
+    handleAddManualRemark(group.id, remark.id);
   };
 
   const handleAddManualObject = () => {
@@ -497,9 +651,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       createdAt: now,
       remarks: [{ id: generateId(), text: '', createdAt: now }],
     };
-    onUpdateNote({ groups: [...note.groups, newGroup] });
     flushSync(() => {
-      setSelectedRemarkId(null);
+      onUpdateNote({ groups: [...note.groups, newGroup] });
+      setActionRemarkId(null);
+      setActionGroupId(null);
       setEditingRemarkId(null);
       setEditingGroupId(newGroup.id);
     });
@@ -543,9 +698,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    setSelectedRemarkId(null);
     setEditingRemarkId(null);
     setEditingGroupId(null);
+    setActionRemarkId(null);
+    setActionGroupId(null);
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
@@ -618,27 +774,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         setLiveInterim('');
 
         const leftover = (remainingText ?? '').trim();
+        if (leftover) {
+          onDictationFinishedRef.current(leftover, {
+            forceNewObject: forceObj || undefined,
+            silent: true,
+            sessionId: sid,
+          });
+        }
+
         if (code === 'network' || code === 'not-supported') {
-          if (leftover) {
-            onDictationFinishedRef.current(leftover, {
-              forceNewObject: forceObj || undefined,
-              silent: true,
-              sessionId: sid,
-            });
-          }
           setKeyboardDraft('');
           setKeyboardModalOpen(true);
-          onNotifyRef.current(message);
-        } else {
-          if (leftover) {
-            onDictationFinishedRef.current(leftover, {
-              forceNewObject: forceObj || undefined,
-              silent: true,
-              sessionId: sid,
-            });
-          }
-          onNotifyRef.current(message);
         }
+        onNotifyRef.current(message);
       },
       onStoppedUnexpectedly: (remainingText) => {
         clearTimers();
@@ -720,7 +868,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       return;
     }
 
-    // Buffer was empty -> toggle awaitingNewObject cleanly outside React state updater
     const next = !awaitingNewObject;
     setAwaitingNewObject(next);
     onNotify(
@@ -736,19 +883,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (!session) return;
     stopDeleteHold();
 
-    const remainingBefore = `${liveConfirmed} ${liveInterim}`.trim().split(/\s+/).filter(Boolean).length;
+    const remainingBefore = `${liveConfirmed} ${liveInterim}`
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
     const removed = session.deleteLastWord();
     if (!removed) return;
 
     triggerHaptic(14, vibrationEnabled);
 
-    // If that was the last word, do NOT arm continuous hold timer (button will become disabled and drop pointerup!)
     if (remainingBefore <= 1) return;
 
     window.addEventListener('pointerup', stopDeleteHold, { once: true });
     window.addEventListener('pointercancel', stopDeleteHold, { once: true });
 
-    // Hold button to erase words continuously like a keyboard Backspace
     deleteHoldTimeoutRef.current = window.setTimeout(() => {
       deleteHoldIntervalRef.current = window.setInterval(() => {
         const s = speechSessionRef.current;
@@ -811,6 +959,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       speechSessionRef.current.cancel();
       speechSessionRef.current = null;
     }
+    dictationSessionIdRef.current = null;
     hadLiveCommitsRef.current = false;
     setIsRecording(false);
     setAwaitingNewObject(false);
@@ -842,6 +991,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   });
   const canUndo = undoSnapshot?.noteId === note.id && !isRecording;
   const hasLiveText = Boolean(liveConfirmed || liveInterim);
+  const groupPendingDelete = confirmDeleteGroupId
+    ? note.groups.find((g) => g.id === confirmDeleteGroupId) ?? null
+    : null;
 
   return (
     <div
@@ -858,7 +1010,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onTouchEnd={handleEditorTouchEnd}
       onTouchCancel={handleEditorTouchCancel}
     >
-      {/* CLEAN TOP BAR */}
+      {/* ULTRA-CLEAN TOP BAR (NO DUPLICATE «ДОКУМЕНТ» BUTTON — THIS SCREEN IS THE DOCUMENT) */}
       <header className="editor-topbar">
         <button
           className="icon-btn accent mobile-only"
@@ -871,19 +1023,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </button>
 
         <div className="icon-actions" style={{ marginLeft: 'auto', flexShrink: 0 }}>
-          <button
-            className="icon-btn"
-            onClick={() => {
-              setOverflowOpen(false);
-              setDocModalOpen(true);
-            }}
-            disabled={isRecording}
-            title="Открыть и отредактировать весь осмотр единым текстом"
-          >
-            <FileText size={18} />
-            <span>Документ</span>
-          </button>
-
           <button
             className="icon-btn accent"
             onClick={onOpenShare}
@@ -942,10 +1081,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         )}
       </header>
 
-      {/* MAIN SCROLL AREA — UNIFIED DOCUMENT SHEET */}
+      {/* MAIN SCROLL AREA — CLEAN NATIVE-NOTES PLAIN TEXT DOCUMENT */}
       <div
         ref={editorScrollRef}
-        className="editor-scroll"
+        className="editor-scroll doc-plain-scroll"
         onClick={() => {
           dismissAllEditing();
         }}
@@ -958,10 +1097,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </div>
         )}
 
-        <article className={`doc-sheet ${isRecording ? 'is-recording' : ''}`}>
-          {/* DOCUMENT HEADER: COMPACT TITLE & DATE (COUNTERS LIVE IN BOTTOM DOCK — NO DUPLICATION) */}
+        <article className={`plain-doc-sheet ${isRecording ? 'is-recording' : ''}`}>
+          {/* DOCUMENT TITLE, DATE & QUIET 1-LINE GESTURE HINT */}
           {!isRecording && (
-            <div className="doc-sheet-header">
+            <div className="plain-doc-header" onClick={(e) => e.stopPropagation()}>
               <input
                 ref={titleInputRef}
                 className="editor-title-input"
@@ -969,41 +1108,45 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 onChange={(e) => onUpdateNote({ title: e.target.value })}
                 placeholder={datePlaceholder}
               />
-              <div className="editor-status-row">
-                <span>Дата осмотра: {dateLabel}</span>
-              </div>
+              <div className="plain-doc-date">{dateLabel}</div>
+              {summary.totalRemarks > 0 && (
+                <div className="plain-doc-gesture-hint">
+                  Нажмите — править · удерживайте — выделить, поделиться, удалить
+                </div>
+              )}
             </div>
           )}
 
-          {/* DOCUMENT BODY: CONTINUOUS SECTIONS WITHOUT CARD BOXES */}
+          {/* EMPTY DOCUMENT SHEET — TAP ANYWHERE TO START TYPING ITEM 1 */}
           {visibleGroups.length === 0 && !isRecording ? (
-            <div className="empty-state" style={{ padding: '32px 16px' }}>
-              <Mic size={40} style={{ color: 'var(--accent)' }} />
-              <h3>Заметка готова к осмотру</h3>
-              <p>
-                Нажмите большую кнопку <strong>«Диктовать»</strong> внизу и говорите. Слова сразу
-                появятся на экране крупными буквами.
+            <div
+              className="plain-doc-empty"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleAddManualRemark();
+              }}
+            >
+              <p className="plain-doc-empty-text">
+                Нажмите <strong>«Диктовать»</strong> внизу или коснитесь этого листа, чтобы
+                написать п. 1
               </p>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => handleAddManualRemark()}
-              >
-                <Plus size={17} />
-                Написать вручную
-              </button>
             </div>
           ) : (
-            <div className="doc-sections">
+            <div className="plain-doc-body">
               {visibleGroups.map(({ group, items }, idx) => {
                 const isCurrentFocus = isRecording && idx === visibleGroups.length - 1;
                 const isPrevFocus = isRecording && idx < visibleGroups.length - 1;
+                const isEditingHeader = !isRecording && editingGroupId === group.id;
+                const isHeaderMenuOpen = !isRecording && actionGroupId === group.id;
+                const showHeader =
+                  Boolean(group.objectName.trim()) || isEditingHeader || isHeaderMenuOpen;
 
                 return (
                   <section
                     key={group.id}
                     className={[
-                      'doc-section',
+                      'plain-doc-section',
+                      idx === 0 ? 'is-first' : '',
                       group.highlighted ? 'highlighted' : '',
                       isCurrentFocus ? 'focus-active' : '',
                       isPrevFocus ? 'focus-previous' : '',
@@ -1011,147 +1154,139 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                       .filter(Boolean)
                       .join(' ')}
                   >
-                    {(group.objectName || !isRecording) && (
-                      <div
-                        className="doc-section-header"
-                        onPointerDown={(e) => {
-                          if (editingGroupId === group.id) return;
-                          startLongPress(e, () => toggleGroupHighlight(group.id));
-                        }}
-                        onPointerMove={moveLongPress}
-                        onPointerUp={cancelLongPress}
-                        onPointerCancel={cancelLongPress}
-                        onContextMenu={(e) => {
-                          if (editingGroupId !== group.id) e.preventDefault();
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isRecording) return;
-                          if (longPressFiredRef.current) {
-                            longPressFiredRef.current = false;
-                            return;
-                          }
-                          if (editingGroupId === group.id) return;
-                          if (editingRemarkId !== null || editingGroupId !== null) {
-                            dismissAllEditing();
-                            return;
-                          }
-                          flushSync(() => {
-                            setSelectedRemarkId(null);
-                            setEditingGroupId(group.id);
-                          });
-                          const grpInput = groupInputRefs.current.get(group.id);
-                          if (grpInput) {
-                            grpInput.focus();
-                            grpInput.setSelectionRange(grpInput.value.length, grpInput.value.length);
-                          }
-                        }}
-                      >
-                        {!isRecording && editingGroupId === group.id ? (
-                          <input
-                            ref={(el) => {
-                              if (el) groupInputRefs.current.set(group.id, el);
-                              else groupInputRefs.current.delete(group.id);
-                            }}
-                            className="object-name-input"
-                            autoFocus
-                            value={group.objectName}
-                            placeholder="Укажите стрелку, путь или объект…"
-                            onChange={(e) => handleRenameGroup(group.id, e.target.value)}
-                            onBlur={() => setEditingGroupId(null)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.currentTarget.blur();
-                              }
-                            }}
-                          />
-                        ) : (
-                          <div
-                            className={`object-name-display ${
-                              !group.objectName.trim() ? 'is-placeholder' : ''
-                            }`}
-                          >
-                            {group.objectName.trim() ||
-                              'Общие замечания (нажмите, чтобы указать стрелку/путь)'}
-                          </div>
-                        )}
+                    {showHeader && (
+                      <div className="plain-obj-block">
                         <div
-                          className="object-header-meta"
-                          onClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => e.stopPropagation()}
+                          className={`plain-obj-heading ${isHeaderMenuOpen ? 'menu-open' : ''}`}
+                          onPointerDown={(e) => {
+                            if (isEditingHeader) return;
+                            startLongPress(e, () => {
+                              setEditingRemarkId(null);
+                              setEditingGroupId(null);
+                              setActionRemarkId(null);
+                              setActionGroupId(group.id);
+                            });
+                          }}
+                          onPointerMove={moveLongPress}
+                          onPointerUp={cancelLongPress}
+                          onPointerCancel={cancelLongPress}
+                          onContextMenu={(e) => {
+                            if (!isEditingHeader) e.preventDefault();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isRecording) return;
+                            if (longPressFiredRef.current) {
+                              longPressFiredRef.current = false;
+                              return;
+                            }
+                            if (isEditingHeader) return;
+                            if (actionRemarkId || actionGroupId) {
+                              setActionRemarkId(null);
+                              setActionGroupId(null);
+                              return;
+                            }
+                            flushSync(() => {
+                              setEditingRemarkId(null);
+                              setEditingGroupId(group.id);
+                            });
+                            const grpInput = groupInputRefs.current.get(group.id);
+                            if (grpInput) {
+                              grpInput.focus();
+                              grpInput.setSelectionRange(
+                                grpInput.value.length,
+                                grpInput.value.length
+                              );
+                            }
+                          }}
                         >
-                          <span className="object-count-pill">{items.length}</span>
-                          {!isRecording && (
-                            <>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                style={{ height: 32, minWidth: 32, padding: 0 }}
-                                onClick={() => handleAddManualRemark(group.id)}
-                                title="Добавить замечание в этот раздел"
-                                aria-label="Добавить замечание в этот раздел"
-                              >
-                                <Plus size={16} style={{ color: 'var(--accent-strong)' }} />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                style={{ height: 32, minWidth: 32, padding: 0 }}
-                                onClick={() => toggleGroupHighlight(group.id)}
-                                title="Выделить весь раздел"
-                                aria-label="Выделить весь раздел"
-                              >
-                                <Highlighter
-                                  size={15}
-                                  style={{
-                                    color: group.highlighted
-                                      ? 'var(--highlight-border)'
-                                      : 'var(--text-muted)',
-                                  }}
-                                />
-                              </button>
-                              {items.length === 0 && (
-                                <button
-                                  type="button"
-                                  className="icon-btn danger"
-                                  style={{ height: 32, minWidth: 32, padding: 0 }}
-                                  onClick={() => handleDeleteGroup(group.id)}
-                                  title="Удалить пустой раздел"
-                                  aria-label="Удалить пустой раздел"
-                                >
-                                  <Trash2 size={15} />
-                                </button>
-                              )}
-                            </>
+                          {isEditingHeader ? (
+                            <input
+                              ref={(el) => {
+                                if (el) groupInputRefs.current.set(group.id, el);
+                                else groupInputRefs.current.delete(group.id);
+                              }}
+                              className="plain-obj-input"
+                              autoFocus
+                              value={group.objectName}
+                              placeholder="Название объекта (стрелка, путь, мост…)"
+                              onChange={(e) => handleRenameGroup(group.id, e.target.value)}
+                              onBlur={() => setEditingGroupId(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
+                          ) : (
+                            <div className="plain-obj-title">{group.objectName.trim()}</div>
                           )}
                         </div>
+
+                        {isHeaderMenuOpen && (
+                          <div
+                            className="plain-action-bar"
+                            onClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              className={`mini-btn ${group.highlighted ? 'highlight-on' : ''}`}
+                              onClick={() => toggleGroupHighlight(group.id)}
+                            >
+                              <Highlighter size={14} />
+                              {group.highlighted ? 'Снять' : 'Выделить'}
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-btn accent"
+                              onClick={() => handleShareSingleGroup(group)}
+                            >
+                              <Share2 size={14} />
+                              Поделиться
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-btn danger"
+                              onClick={() => handleRequestDeleteGroup(group)}
+                            >
+                              <Trash2 size={14} />
+                              Удалить
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    <div className="remarks-list">
+                    <div className="plain-remarks-list">
                       {items.map(({ num, remark }) => {
                         const severity = detectRemarkSeverity(remark.text);
                         const isClosure = severity === 'closure';
                         const isRestriction = severity === 'restriction';
-                        const isSelectedThis = !isRecording && selectedRemarkId === remark.id;
                         const isEditingThis = !isRecording && editingRemarkId === remark.id;
+                        const isMenuOpen = !isRecording && actionRemarkId === remark.id;
 
                         return (
                           <div
                             key={remark.id}
                             className={[
-                              'remark-row',
+                              'plain-remark-row',
                               isClosure ? 'is-closure' : '',
                               isRestriction ? 'is-restriction' : '',
                               remark.highlighted ? 'highlighted' : '',
-                              isSelectedThis ? 'selected' : '',
+                              isMenuOpen ? 'menu-open' : '',
                               isEditingThis ? 'editing' : '',
                             ]
                               .filter(Boolean)
                               .join(' ')}
                             onPointerDown={(e) => {
                               if (isEditingThis) return;
-                              startLongPress(e, () => toggleRemarkHighlight(group.id, remark.id));
+                              startLongPress(e, () => {
+                                setEditingRemarkId(null);
+                                setEditingGroupId(null);
+                                setActionGroupId(null);
+                                setActionRemarkId(remark.id);
+                              });
                             }}
                             onPointerMove={moveLongPress}
                             onPointerUp={cancelLongPress}
@@ -1166,34 +1301,29 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                 longPressFiredRef.current = false;
                                 return;
                               }
-                              // Already typing inside this remark -> keep keyboard open
                               if (isEditingThis) return;
 
-                              // If keyboard is open on another remark/header -> tap away closes keyboard cleanly
-                              if (editingRemarkId !== null || editingGroupId !== null) {
-                                dismissAllEditing();
+                              // If an action bar was open -> dismiss cleanly on first tap
+                              if (actionRemarkId || actionGroupId) {
+                                setActionRemarkId(null);
+                                setActionGroupId(null);
                                 return;
                               }
 
-                              // 2nd tap on already-selected remark -> open keyboard synchronously (iOS Safari safe!)
-                              if (selectedRemarkId === remark.id) {
-                                flushSync(() => {
-                                  setEditingRemarkId(remark.id);
-                                });
-                                const el = remarkInputRefs.current.get(remark.id);
-                                if (el) {
-                                  el.focus();
-                                  el.setSelectionRange(el.value.length, el.value.length);
-                                }
-                                return;
+                              // 1 tap -> immediate synchronous editing (iOS Safari keyboard-safe!)
+                              flushSync(() => {
+                                setEditingGroupId(null);
+                                setEditingRemarkId(remark.id);
+                              });
+                              const el = remarkInputRefs.current.get(remark.id);
+                              if (el) {
+                                el.focus();
+                                el.setSelectionRange(el.value.length, el.value.length);
                               }
-
-                              // 1st tap -> select remark (NO keyboard yet, NO iOS text-selection loupe!)
-                              setSelectedRemarkId(remark.id);
                             }}
                           >
-                            <div className="remark-row-main">
-                              <span className="remark-num">{num}.</span>
+                            <div className="plain-remark-main">
+                              <span className="plain-remark-num">{num}.</span>
 
                               {isEditingThis ? (
                                 <AutoTextarea
@@ -1205,15 +1335,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                     if (el) remarkInputRefs.current.set(remark.id, el);
                                     else remarkInputRefs.current.delete(remark.id);
                                   }}
+                                  onKeyDown={(ev) => handleRemarkKeyDown(ev, group, remark)}
                                   onChange={(val) => handleEditRemark(group.id, remark.id, val)}
                                 />
                               ) : (
                                 <div
-                                  className={`remark-text-display ${
+                                  className={`plain-remark-text ${
                                     !remark.text.trim() ? 'is-placeholder' : ''
                                   }`}
                                 >
-                                  {remark.text || 'Нажмите ещё раз, чтобы ввести замечание...'}
+                                  {remark.text || 'Нажмите, чтобы ввести замечание…'}
                                 </div>
                               )}
 
@@ -1227,9 +1358,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               </span>
                             </div>
 
-                            {(isSelectedThis || isEditingThis) && (
+                            {isMenuOpen && (
                               <div
-                                className="remark-actions"
+                                className="plain-action-bar"
                                 onClick={(e) => e.stopPropagation()}
                                 onPointerDown={(e) => e.stopPropagation()}
                               >
@@ -1241,27 +1372,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                   <Highlighter size={14} />
                                   {remark.highlighted ? 'Снять' : 'Выделить'}
                                 </button>
-
-                                {!isEditingThis && (
-                                  <button
-                                    type="button"
-                                    className="mini-btn accent"
-                                    onClick={() => {
-                                      flushSync(() => {
-                                        setEditingRemarkId(remark.id);
-                                      });
-                                      const el = remarkInputRefs.current.get(remark.id);
-                                      if (el) {
-                                        el.focus();
-                                        el.setSelectionRange(el.value.length, el.value.length);
-                                      }
-                                    }}
-                                  >
-                                    <Pencil size={13} />
-                                    Изменить
-                                  </button>
-                                )}
-
+                                <button
+                                  type="button"
+                                  className="mini-btn accent"
+                                  onClick={() => handleShareSingleRemark(group, remark)}
+                                >
+                                  <Share2 size={14} />
+                                  Поделиться
+                                </button>
                                 <button
                                   type="button"
                                   className="mini-btn danger"
@@ -1282,26 +1400,46 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </div>
           )}
 
-          {/* SUBTLE INLINE FOOTER ACTIONS ON THE DOCUMENT SHEET */}
+          {/* SUBTLE TEXT LINKS FOR MANUAL ENTRY */}
           {!isRecording && visibleGroups.length > 0 && (
-            <div className="doc-sheet-actions">
+            <div className="plain-inline-links" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                className="doc-inline-btn"
+                className="plain-text-link"
                 onClick={() => handleAddManualRemark()}
               >
-                <Plus size={16} />
-                Замечание
+                <Plus size={15} />
+                замечание
               </button>
               <button
                 type="button"
-                className="doc-inline-btn"
+                className="plain-text-link"
                 onClick={handleAddManualObject}
               >
-                <FolderPlus size={16} />
-                Новый объект
+                <FolderPlus size={15} />
+                новый объект
               </button>
             </div>
+          )}
+
+          {/* INLINE SUMMARY FOOTER RIGHT AT THE BOTTOM OF THE TEXT DOCUMENT */}
+          {!isRecording && summary.totalRemarks > 0 && (
+            <footer className="plain-doc-summary" onClick={(e) => e.stopPropagation()}>
+              <div className="plain-summary-total">
+                Итого выявлено замечаний: <strong>{summary.totalRemarks}</strong>
+              </div>
+              {breakdownLine && <div className="plain-summary-breakdown">{breakdownLine}</div>}
+              {summary.restrictionsCount > 0 && (
+                <div className="plain-summary-flag restriction">
+                  • с ограничением скорости / ОДР: <strong>{summary.restrictionsCount}</strong>
+                </div>
+              )}
+              {summary.closuresCount > 0 && (
+                <div className="plain-summary-flag closure">
+                  • с закрытием: <strong>{summary.closuresCount}</strong>
+                </div>
+              )}
+            </footer>
           )}
         </article>
 
@@ -1362,6 +1500,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         )}
       </div>
 
+      {/* INLINE UNDO BAR AFTER DELETING A REMARK / EMPTY OBJECT */}
+      {!isRecording && deletedUndo && (
+        <div className="delete-undo-bar">
+          <span>{deletedUndo.label}</span>
+          <button type="button" className="delete-undo-btn" onClick={handleRestoreDeleted}>
+            <Undo2 size={15} />
+            Отменить
+          </button>
+        </div>
+      )}
+
       {/* LIVE DICTATION QUICK CONTROLS RIGHT UNDER THUMB (WITHOUT STOPPING MIC!) */}
       {isRecording && (
         <div className="live-controls-bar">
@@ -1397,28 +1546,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <Delete size={18} />
             <span>Слово</span>
           </button>
-        </div>
-      )}
-
-      {/* SUMMARY BLOCK ANCHORED RIGHT ABOVE THE DICTATE BUTTON */}
-      {!isRecording && summary.totalRemarks > 0 && (
-        <div className="summary-dock">
-          <div className="summary-dock-item">
-            <span>Итого замечаний:</span>
-            <strong>{summary.totalRemarks}</strong>
-          </div>
-          {summary.restrictionsCount > 0 && (
-            <div className="summary-dock-item restriction">
-              <span>Огр/ОДР:</span>
-              <strong>{summary.restrictionsCount}</strong>
-            </div>
-          )}
-          {summary.closuresCount > 0 && (
-            <div className="summary-dock-item alert">
-              <span>Закрытие:</span>
-              <strong>{summary.closuresCount}</strong>
-            </div>
-          )}
         </div>
       )}
 
@@ -1469,26 +1596,52 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         )}
       </div>
 
-      {/* UNIFIED DOCUMENT PREVIEW & DIRECT-EDIT MODAL */}
-      {docModalOpen && (
-        <DocumentPreviewModal
-          note={note}
-          onApplyEdits={(patch) => {
-            onUpdateNote(patch);
-            onNotify('Изменения сохранены в осмотр');
-          }}
-          onSaveAndShare={(patch) => {
-            if (patch) {
-              onUpdateNote(patch);
-            }
-            setDocModalOpen(false);
-            onOpenShare();
-          }}
-          onClose={() => setDocModalOpen(false)}
-        />
+      {/* CONFIRMATION DIALOG FOR DELETING AN OBJECT WITH REMARKS */}
+      {groupPendingDelete && (
+        <div
+          className="confirm-backdrop"
+          onClick={() => setConfirmDeleteGroupId(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-del-obj-title"
+        >
+          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-icon-wrap">
+              <AlertTriangle size={24} />
+            </div>
+            <h3 id="confirm-del-obj-title" className="confirm-title">
+              Удалить объект?
+            </h3>
+            <p className="confirm-desc">
+              Будет удалён объект{' '}
+              <strong>«{groupPendingDelete.objectName.trim() || 'Без названия'}»</strong> и{' '}
+              {pluralizeRemarksRu(
+                groupPendingDelete.remarks.filter((r) => r.text.trim().length > 0).length
+              )}
+              .
+            </p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="confirm-btn cancel"
+                onClick={() => setConfirmDeleteGroupId(null)}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                className="confirm-btn danger"
+                onClick={handleConfirmDeleteGroup}
+              >
+                <Trash2 size={16} />
+                Удалить
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* OFFLINE KEYBOARD-MIC FALLBACK MODAL (USES IPHONE/ANDROID BUILT-IN OFFLINE KEYBOARD MIC) */}
+      {/* OFFLINE KEYBOARD-MIC FALLBACK MODAL */}
       {keyboardModalOpen && (
         <div className="modal-backdrop" onClick={() => setKeyboardModalOpen(false)}>
           <div

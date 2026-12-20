@@ -597,3 +597,48 @@ export async function exportNoteFile(
   const blob = await buildPdfBlob(note, options);
   return shareOrDownloadFile(blob, makeSafeFilename(note, 'pdf'), 'application/pdf');
 }
+
+/**
+ * Shares a plain-text snippet (single remark or single object with its remarks)
+ * via native iOS/Android Share Sheet, falling back to clipboard copy on desktop.
+ */
+export async function sharePlainTextSnippet(
+  text: string
+): Promise<'shared' | 'copied' | 'cancelled' | 'failed'> {
+  const clean = text.trim();
+  if (!clean) return 'failed';
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ text: clean });
+      return 'shared';
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+    }
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(clean);
+      return 'copied';
+    }
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = clean;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok ? 'copied' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
