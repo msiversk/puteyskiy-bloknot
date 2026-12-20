@@ -953,6 +953,36 @@ export function parseDictationToSegments(
     }
   );
 
+  // 3c-2. v3.4.1: Unambiguous nominative object switches mid-stream even WITHOUT comma/period from keyboard dictation
+  // ("...к подушкам башмаков стрелочный перевод №12 ...", "...рихтовка и подбивка 220 км ПК8 ...")
+  marked = marked.replace(
+    /([,\s]+)((?:стрелочный\s+перевод\s+№\d+[а-яёa-z]?(?:[-\/]\d+)?|СП\s*№\d+[а-яёa-z]?(?:[-\/]\d+)?|\d+\s*км\s+ПК\d+(?:-\d+)?))(?=\s+[а-яёa-z0-9])/gi,
+    (match, _ws: string, phrase: string, offset: number, full: string) => {
+      const leftContext = full.slice(Math.max(0, offset - 55), offset).trim();
+      if (!leftContext) return match;
+      // Never split if preceded by a preposition or object-modifying phrase ("на стрелочный перевод", "переводной кривой СП №18")
+      if (/(?:^|[\s,])(?:в|во|на|по|к|от|до|за|у|о|при|перед|через|для|крив[а-яё]*|осмотр[а-яё]*|проверк[а-яё]*|участк[а-яё]*)$/i.test(leftContext)) {
+        return match;
+      }
+      if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
+        return match;
+      }
+      // For "\d+ км ПК\d+", NEVER detach it from a preceding track/haul/bridge/crossing object header!
+      if (/^\d+\s*км/i.test(phrase)) {
+        const currentLineLeft = leftContext.split('\n').pop() ?? '';
+        if (
+          /(?:^|[\s,])(?:пут[ьи]|перегон[а-яё]*|станц[а-яё]*|мост[а-яё]*|путепровод[а-яё]*|тоннел[а-яё]*|труб[а-яё]*|переезд[а-яё]*|тупик[а-яё]*)(?:\s+№?\d+)?$/i.test(
+            currentLineLeft
+          ) ||
+          currentLineLeft.length < 18
+        ) {
+          return match;
+        }
+      }
+      return `\n${phrase}`;
+    }
+  );
+
   // 3d. Remark-break commands with expanded noun guard (including standalone "далее" and "дальше")
   marked = marked.replace(
     /(^|[.!?,;:\s]+)(?:с\s+новой\s+строки|новая\s+строка|(?:следую?щ(?:ее|ая|ий|ей|ую)|нов(?:ое|ая)|далее|дальше)\s+замечани[ея]|(?:(?:и|на)\s+)?следую?щ(?:ее|ая|ий|ей|ем))(?!\s+(?:шпал|брус|стык|рельс|опор|прол[её]т|пикет|звен|съезд|крив|метр|километр|стрелк|пут|накладк|день|недел|смен|пункт\s+плана))(?=$|[.,:;—\s])/gi,

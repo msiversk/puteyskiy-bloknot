@@ -656,4 +656,65 @@ describe('inspectionParser', () => {
     expect(r8[0].objectName).toBe('Главный путь, 2020 км ПК3');
     expect(r8[0].remarkText).toBe('Куст из 3 негодных деревянных шпал');
   });
+
+  it('v3.4.1 real iPhone offline-keyboard field test: no-comma object splits + iOS mishearings + adj-noun counts', () => {
+    // 1. "7 м по ПВ" -> "7 мм по ПШВ"
+    const t1 = parseDictationToSegments(
+      'Стрелочный перевод №14 Боковой износ в острие правого рамного рельса 7 м по ПВ',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(t1[0].objectName).toBe('Стрелочный перевод №14');
+    expect(t1[0].remarkText).toBe('Боковой износ в острие правого рамного рельса 7 мм по ПШВ');
+
+    // 2. No-comma mid-stream switch split + "по строке" -> "по острожке" + "в корневым креплений" -> "в корневом креплении"
+    const t2 = parseDictationToSegments(
+      'Стрелочный перевод №6 Неприлегание левого остряка по строке 3 мм к подушкам башмаков стрелочный перевод №12 ослаблены болты в корневым креплений заменить корневой вкладыш и шплинты на серьгах',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(t2.length).toBe(2);
+    expect(t2[0].objectName).toBe('Стрелочный перевод №6');
+    expect(t2[0].remarkText).toBe('Неприлегание левого остряка по острожке 3 мм к подушкам башмаков');
+    expect(t2[1].objectName).toBe('Стрелочный перевод №12');
+    expect(t2[1].remarkText).toBe(
+      'Ослаблены болты в корневом креплении заменить корневой вкладыш и шплинты на серьгах'
+    );
+
+    // 3. Long continuous iPhone stream: splits СП №8 -> СП №3 -> 220 км ПК8, fixes Latin & folk iOS traps + adj-noun counts + "в в горле"
+    const t3 = parseDictationToSegments(
+      'Стрелочный перевод №8 Проверить лапки удержки ими жест стрелковую тягу потянуть рабочую тягу стрелочный перевод №3 пример попы SV 1472 мм шарика 148 мм жлоба в в горле крестовины 46 заменить три переводные брусья на переводной привой сбитая ординаты за крестовины кривой рихтовка отбивка 220 км ПК8 затыки КБС с НКД 2 мм',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(t3.length).toBe(3);
+    expect(t3[0].objectName).toBe('Стрелочный перевод №8');
+    expect(t3[0].remarkText).toBe(
+      'Проверить лапки удержки и межостряковую тягу подтянуть рабочую тягу'
+    );
+    expect(t3[1].objectName).toBe('Стрелочный перевод №3');
+    expect(t3[1].remarkText).toContain('Промер по ПШВ 1472 мм');
+    expect(t3[1].remarkText).toContain('шаг остряка 148 мм');
+    expect(t3[1].remarkText).toContain('жёлоба в горле крестовины');
+    expect(t3[1].remarkText).not.toContain('в в горле');
+    expect(t3[1].remarkText).toContain('заменить 3 переводные брусья');
+    expect(t3[1].remarkText).toContain('переводной кривой');
+    expect(t3[1].remarkText).toContain('сбиты ординаты');
+    expect(t3[1].remarkText).toContain('в закрестовинной кривой рихтовка и подбивка');
+    expect(t3[2].objectName).toBe('220 км ПК8');
+    expect(t3[2].remarkText).toBe('В изостыке КБС накат 2 мм');
+
+    // 4. Track stream: "растянуты стыкового зазор", "ЖБ 65 Щ", "крем на закладные болты", "под рисовые", "на скрепления ARS четыре", "два монорегулятора"
+    const t4 = parseDictationToSegments(
+      '1-й главный путь В уравнительном пролёте растянуты стыкового зазор 24 мм скрепление ЖБ 65 Щ протянуть крем на закладные болты заменить под рисовые прокладки на скрепления ARS четыре заменить два монорегулятора',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(t4[0].objectName).toBe('1-й главный путь');
+    expect(t4[0].remarkText).toContain('растянутый стыковой зазор 24 мм');
+    expect(t4[0].remarkText).toContain('скрепление ЖБР-65Ш');
+    expect(t4[0].remarkText).toContain('протянуть клеммные и закладные болты');
+    expect(t4[0].remarkText).toContain('заменить подрельсовые прокладки');
+    expect(t4[0].remarkText).toContain('на скреплении АРС-4 заменить 2 монорегулятора');
+  });
 });

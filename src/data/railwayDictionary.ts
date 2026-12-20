@@ -790,7 +790,7 @@ export const DEFAULT_RAILWAY_RULES: DictionaryRule[] = [
   },
   {
     id: 'builtin-ars4',
-    patterns: ['арс 4', 'арс четыре', 'арс-4', 'а эр эс 4', 'а эр эс четыре'],
+    patterns: ['арс 4', 'арс четыре', 'арс-4', 'а эр эс 4', 'а эр эс четыре', 'ars 4', 'ars четыре', 'ars-4'],
     replacement: 'АРС-4',
     category: 'fasteners',
     description: 'Анкерное рельсовое скрепление АРС-4',
@@ -1438,7 +1438,7 @@ export const DEFAULT_RAILWAY_RULES: DictionaryRule[] = [
   },
   {
     id: 'builtin-zhbr65sh',
-    patterns: ['жбр 65 ш', 'жбр 65 шэ', 'жбр-65ш', 'жбр 65ш', 'жэ бэ эр 65 ш'],
+    patterns: ['жбр 65 ш', 'жбр 65 шэ', 'жбр-65ш', 'жбр 65ш', 'жэ бэ эр 65 ш', 'жб 65 щ', 'жб 65 ш', 'жбр 65 щ'],
     replacement: 'ЖБР-65Ш',
     category: 'fasteners',
     description: 'Скрепление ЖБР-65Ш',
@@ -1765,7 +1765,7 @@ export const DEFAULT_RAILWAY_RULES: DictionaryRule[] = [
   // --- v3.4.0: Новые термины от экспертов и пособий ЦПТК ОАО «РЖД» (ПТМ-1, ПТМ-2, СТМ-1/2) ---
   {
     id: 'builtin-po-pshv-folk',
-    patterns: ['по пашве', 'по пошве', 'по пошвы', 'по п ш в', 'по пш в'],
+    patterns: ['по пашве', 'по пошве', 'по пошвы', 'по п ш в', 'по пш в', 'попы sv', 'попы с в'],
     replacement: 'по ПШВ',
     category: 'instruments',
     description: 'Измерение штангенциркулем ПШВ (ослышки iOS/Gboard)',
@@ -2001,6 +2001,55 @@ export const DEFAULT_RAILWAY_RULES: DictionaryRule[] = [
     replacement: 'забанкетная канава',
     category: 'roadbed',
     description: 'Забанкетная водоотводная канава земляного полотна',
+    enabled: true,
+  },
+  // --- v3.4.1: Реальные офлайн-ослышки родной клавиатуры iPhone из живого прогона ---
+  {
+    id: 'builtin-perevodnoy-privoy',
+    patterns: ['переводной привой'],
+    replacement: 'переводной кривой',
+    category: 'turnouts',
+    description: 'Переводная кривая (ослышка iOS)',
+    enabled: true,
+  },
+  {
+    id: 'builtin-zakrestovinnoy-krivoy',
+    patterns: ['за крестовины кривой', 'за крестовинной кривой'],
+    replacement: 'в закрестовинной кривой',
+    category: 'turnouts',
+    description: 'Закрестовинная кривая стрелочного перевода',
+    enabled: true,
+  },
+  {
+    id: 'builtin-zatyki-kbs',
+    patterns: ['затыки кбс', 'в затыке кбс'],
+    replacement: 'в изостыке КБС',
+    category: 'rails',
+    description: 'В изостыке КБС (ослышка iOS)',
+    enabled: true,
+  },
+  {
+    id: 'builtin-krem-na-zakladnye',
+    patterns: ['крем на закладные болты', 'клем на закладные болты'],
+    replacement: 'клеммные и закладные болты',
+    category: 'fasteners',
+    description: 'Клеммные и закладные болты (ослышка iOS)',
+    enabled: true,
+  },
+  {
+    id: 'builtin-v-kornevom-kreplenii',
+    patterns: ['в корневым креплений', 'в корневым креплении', 'в корневом креплений'],
+    replacement: 'в корневом креплении',
+    category: 'turnouts',
+    description: 'В корневом креплении остряка',
+    enabled: true,
+  },
+  {
+    id: 'builtin-mezhostryak-tyagu-ios',
+    patterns: ['ими жест стрелковую тягу'],
+    replacement: 'и межостряковую тягу',
+    category: 'turnouts',
+    description: 'Межостряковая тяга (ослышка iOS)',
     enabled: true,
   },
 ];

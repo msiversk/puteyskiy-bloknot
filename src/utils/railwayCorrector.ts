@@ -1016,6 +1016,137 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     }
   );
 
+  // v3.4.1: Real iPhone offline keyboard traps observed in live 20-phrase test
+  // "по ПВ" in measurement/wear context -> "по ПШВ" (and "7 м по ПШВ" -> "7 мм по ПШВ", since ПШВ measures in mm!)
+  if (/(?:износ|промер|шаблон|остряк|рельс|крестовин|коле[яию]|мм|\d+\s*м(?=$|[^а-яё]))/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])по\s+пв(?=$|[^а-яё0-9])/gi,
+      (_m, p1: string) => {
+        applied.add('по ПШВ');
+        return `${p1}по ПШВ`;
+      }
+    );
+  }
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])(\d+(?:[.,]\d+)?)\s*м(\s+по\s+пшв?)(?=$|[^а-яё0-9])/gi,
+    (_m, p1: string, num: string, tail: string) => {
+      applied.add(`${num} мм`);
+      return `${p1}${num} мм${tail}`;
+    }
+  );
+  // "по строке" near switch blade / wear -> "по острожке"
+  if (/(?:остряк|неприлеган|износ|рамн|стрелк|отставан)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])по\s+строке(?=$|[^а-яё])/gi,
+      (_m, p1: string) => {
+        applied.add('по острожке');
+        return `${p1}по острожке`;
+      }
+    );
+  }
+  // "потянуть тягу / болты / гайки / клеммы / шурупы" -> "подтянуть ..."
+  out = out.replace(
+    /(^|[^а-яё])потянуть(\s+(?:рабоч[а-яё]*|контрольн[а-яё]*|межостряков[а-яё]*|тяг[а-яё]*|болт[а-яё]*|гайк[а-яё]*|клемм[а-яё]*|шуруп[а-яё]*|скреплени[а-яё]*))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('подтянуть');
+      return `${p1}${preserveInitialCase(orig, 'подтянуть')}${tail}`;
+    }
+  );
+  // "пример по ПШВ / 1472 / 1540" -> "промер ..."
+  out = out.replace(
+    /(^|[^а-яё])пример(\s+(?:по\s+пшв?|по\s+шаблон|попы\s+sv|14\d{2}|15\d{2}))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('промер');
+      return `${p1}${preserveInitialCase(orig, 'промер')}${tail}`;
+    }
+  );
+  // "жлоба" / "жлоб" near guard rail / frog / crossing -> "жёлоба" / "жёлоб"
+  if (/(?:контррельс|крестовин|настил|переезд|горл|уширен|сужен|очист)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])жлоб(а|е|у|ы|ов|ах)?(?=$|[^а-яё])/gi,
+      (_m, p1: string, end: string | undefined) => {
+        applied.add('жёлоб');
+        return `${p1}жёлоб${end ?? ''}`;
+      }
+    );
+  }
+  // "отбивка" near track tamping/alignment -> "подбивка" ("рихтовка отбивка" -> "рихтовка и подбивка")
+  out = out.replace(
+    /(^|[^а-яё])(рихтовк[аеу])\s+отбивк(а|е|у|ой)(?=$|[^а-яё])/gi,
+    (_m, p1: string, rih: string, end: string) => {
+      applied.add('подбивка');
+      return `${p1}${rih} и подбивк${end}`;
+    }
+  );
+  if (/(?:рихтовк|крив|стрелк|шпал|брус|путь|пути|выправк)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])отбивк(а|е|у|ой)(?=$|[^а-яё])/gi,
+      (_m, p1: string, end: string) => {
+        applied.add('подбивка');
+        return `${p1}подбивк${end}`;
+      }
+    );
+  }
+  // "с НКД" / "НКД" near КБС / insulated joint / mm -> "накат"
+  if (/(?:кбс|изостык|затык|стык|крестовин|усовик|сердечник|\d+\s*мм)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])(?:с\s+)?нкд(?=\s+\d)/gi,
+      (_m, p1: string) => {
+        applied.add('накат');
+        return `${p1}накат`;
+      }
+    );
+  }
+  // "шарика 148 мм" -> "шаг остряка 148 мм" (strictly within switch throw range 120..175!)
+  out = out.replace(
+    /(^|[^а-яё])шарика(\s+(?:1[2-7]\d)(?:\s*мм)?)(?=$|[^а-яё0-9])/gi,
+    (_m, p1: string, numTail: string) => {
+      applied.add('шаг остряка');
+      return `${p1}шаг остряка${numTail}`;
+    }
+  );
+  // "под рисовые" near pads/fasteners -> "подрельсовые"
+  if (/(?:проклад|нашпальн|шпал|скреплен|замен)/i.test(out)) {
+    out = out.replace(
+      /(^|[^а-яё])под\s+рисов(ые|ых|ую|ая)(?=$|[^а-яё])/gi,
+      (_m, p1: string, end: string) => {
+        applied.add('подрельсовые');
+        return `${p1}подрельсов${end}`;
+      }
+    );
+  }
+  // "растянуты стыкового зазор" / "стыкового зазор" / "на скрепления АРС..." / "сбитая ординаты"
+  out = out.replace(
+    /(^|[^а-яё])растянуты\s+стыков(?:ого|ой)\s+зазор(?=$|[^а-яё])/gi,
+    (_m, p1: string) => {
+      applied.add('растянутый стыковой зазор');
+      return `${p1}растянутый стыковой зазор`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])стыкового\s+зазор(?=$|[^а-яё])/gi,
+    (_m, p1: string) => {
+      applied.add('стыковой зазор');
+      return `${p1}стыковой зазор`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(на\s+)скрепления(\s+(?:арс|ars|кб|жбр|до|пандрол))/gi,
+    (_m, p1: string, prep: string, tail: string) => {
+      applied.add('на скреплении');
+      return `${p1}${prep}скреплении${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])сбитая\s+ординаты(?=$|[^а-яё])/gi,
+    (_m, p1: string) => {
+      applied.add('сбиты ординаты');
+      return `${p1}сбиты ординаты`;
+    }
+  );
+
   // 2. Inspection-report verbs: imperative 2nd-person plural (-те) -> strict act infinitive
   // Strictly avoids homonyms ("устой", "застой", "три", "смотрите", "давайте") and singular imperatives!
   const ACT_VERB_IMP_TO_INF: Record<string, string> = {
@@ -3118,8 +3249,11 @@ const CLUSTER_RE = new RegExp(
   'gi'
 );
 
+const BEFORE_UNIT_ADJ =
+  '(?:(?:переводн|мостов|отбойн|охранн|деревянн|негодн|железобетонн|стыков|клеммн|закладн|лапчат|корнев|тарельчат|двухвитков|подрельсов|нашпальн|торцов|пучинн|путев|высокопрочн)[а-яё]*\\s+)?';
+
 const BEFORE_UNIT_RE = new RegExp(
-  `(^|[^а-яёa-z0-9])(${SPOKEN_NUM_SEQ})\\s+(километр[а-яё]*|км|пикет[а-яё]*|пк|миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|погонн[а-яё]*\\s+метр[а-яё]*|метр[а-яё]*|шпал[а-яё]*|брус[а-яё]*|прокладк[а-яё]*|костыл[а-яё]*|болт[а-яё]*|опор[а-яё]*|прол[её]т[а-яё]*|звен[а-яё]*|штук[аи]?|шт|стрелочн[а-яё]*\\s+перевод[а-яё]*|стрелк[а-яё]*|тупик[а-яё]*|(?:главн|боков|при[её]мо[-\\s]?отправочн|сортировочн|вытяжн|ходо?в|обгонн|соединительн|погрузочн|деповск)[а-яё]*\\s+пут[а-яё]*|главн(?:ому|ом|ый)|путь|пути)(?=$|[^а-яёa-z0-9])`,
+  `(^|[^а-яёa-z0-9])(${SPOKEN_NUM_SEQ})\\s+(километр[а-яё]*|км|пикет[а-яё]*|пк|миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|погонн[а-яё]*\\s+метр[а-яё]*|метр[а-яё]*|${BEFORE_UNIT_ADJ}(?:шпал[а-яё]*|брус[а-яё]*|прокладк[а-яё]*|подкладк[а-яё]*|костыл[а-яё]*|болт[а-яё]*|шайб[а-яё]*|монорегулятор[а-яё]*|клемм[а-яё]*|шуруп[а-яё]*|накладк[а-яё]*|вкладыш[а-яё]*)|опор[а-яё]*|прол[её]т[а-яё]*|звен[а-яё]*|штук[аи]?|шт|стрелочн[а-яё]*\\s+перевод[а-яё]*|стрелк[а-яё]*|тупик[а-яё]*|(?:главн|боков|при[её]мо[-\\s]?отправочн|сортировочн|вытяжн|ходо?в|обгонн|соединительн|погрузочн|деповск)[а-яё]*\\s+пут[а-яё]*|главн(?:ому|ом|ый)|путь|пути)(?=$|[^а-яёa-z0-9])`,
   'gi'
 );
 
@@ -3904,6 +4038,12 @@ export function applyRailwayCorrection(
   // 5. Keyboard pause-period merge & mid-sentence capitalization hygiene (preserving "Там же", objects & acronyms)
   text = cleanKeyboardPausePeriods(text, applied);
   text = cleanMidSentenceCapitals(text, 'conservative', applied);
+
+  // Final pass: collapse any duplicate preposition introduced by phonetic phrase substitution ("в в горле" -> "в горле")
+  text = text.replace(
+    /(^|[^а-яё])(в|на|по|за|под|от|до|из|с|к|у)\s+\2(?=\s+[а-яё])/gi,
+    (_m, p1: string, prep: string) => `${p1}${prep}`
+  );
 
   text = text
     .replace(/[ \t]{2,}/g, ' ')
