@@ -378,9 +378,13 @@ function normalizeSpeedMentions(text: string): string {
 
 const ABBREV_BEFORE_DOT_RE = /(?:^|\.)(?:шт|км|мм|см|м|ст|зв|огр|п\.м|ж\.д|т\.д|т\.п|руб|год|ул)$/i;
 
+const COMMON_MID_SENTENCE_CAP_WORDS_RE =
+  /([а-яё0-9]\s+)(Соединитель[а-яё]*|Мусор[а-яё]*|Уровень|Просадк[а-яё]*|Перекос[а-яё]*|Уширени[а-яё]*|Сужени[а-яё]*|Выплеск[а-яё]*|Ослаблен[а-яё]*|Отсутств[а-яё]*|Убрать|Установить|Закрепить|Заменить|Очистить|Вырубить|Подбить|Перешить|Выправить|Проверить|Записать)(?=$|[^а-яё])/g;
+
 /**
  * Cleans punctuation artifacts and ensures proper sentence capitalization
  * without falsely capitalizing after railway abbreviations (шт., п.м., ст., зв., т.д.).
+ * Also lowercases common railway/defect words randomly capitalized mid-sentence by Apple iOS ASR.
  */
 export function finalizeRemarkPunctuation(input: string): string {
   let out = input
@@ -395,6 +399,14 @@ export function finalizeRemarkPunctuation(input: string): string {
     .trim();
 
   if (!out) return '';
+
+  // Clean random iOS ASR mid-sentence capitalization of common railway nouns/verbs (2 passes handle consecutive words like "Убрать Мусор")
+  for (let pass = 0; pass < 2; pass += 1) {
+    out = out.replace(
+      COMMON_MID_SENTENCE_CAP_WORDS_RE,
+      (_m, left: string, word: string) => `${left}${word[0].toLowerCase()}${word.slice(1)}`
+    );
+  }
 
   if (/^[а-яё]/.test(out[0])) {
     out = out[0].toUpperCase() + out.slice(1);
@@ -495,9 +507,9 @@ function normalizeTrackHeaderNominative(rawTrack: string): string {
     '$1-й главный путь'
   );
 
-  // "2-му главному пути" / "5-м сортировочном пути" / "3-му приёмоотправочному пути"
+  // "2-му главному пути" / "2-м главном пути" / iPhone misheard "2-ю главный путь" -> "2-й главный путь"
   out = out.replace(
-    new RegExp(`^(\\d+)(?:-?(?:му|ему|м|ом|ем|й|ый|ой|ий|го))?\\s+(${TRACK_ADJ_PATTERN})\\s+пут[ьи]`, 'i'),
+    new RegExp(`^(\\d+)(?:-?(?:му|ему|м|ом|ем|й|ый|ой|ий|го|ю|ую))?\\s+(${TRACK_ADJ_PATTERN})\\s+пут[ьи]`, 'i'),
     (_m, num: string, adj: string) => `${num}-й ${toNominativeTrackAdj(adj)} путь`
   );
 
@@ -788,9 +800,9 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
-  // Pattern 4: Track + optional coordinates ("По 2-му главному пути 124 км ПК5 ...", "По 2-му главному пути 105 км ПК3 зв2 ...", "Бесстыковой путь 72 км ПК6 ...")
+  // Pattern 4: Track + optional coordinates ("По 2-му главному пути 124 км ПК5 ...", "По 2-му главному пути 105 км ПК3 зв2 ...", "2-ю главный путь 220 км ПК3 ...", "Бесстыковой путь 72 км ПК6 ...")
   const trackRe = new RegExp(
-    `^(?:(?:по|на)\\s+)?((?:пут[иь]\\s*(?:№|номер)?\\s*\\d+(?!\\s*км)|\\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем|го))?\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пут[ьи]|${TRACK_ADJ_PATTERN}\\s+пут[ьи](?:\\s*(?:№|номер)?\\s*\\d+(?!\\s*км))?))(?:\\s+(?:на\\s+)?(\\d+\\s*км(?:\\s*,?\\s*ПК\\d+(?:-\\d+)?)?(?:\\s*,?\\s*зв\\d+)?))?(?:[\\s.,:;—-]+(.*))?$`,
+    `^(?:(?:по|на)\\s+)?((?:пут[иь]\\s*(?:№|номер)?\\s*\\d+(?!\\s*км)|\\d+(?:-?(?:й|ый|ой|ий|му|ему|м|ом|ем|го|ю|ую))?\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пут[ьи]|${TRACK_ADJ_PATTERN}\\s+пут[ьи](?:\\s*(?:№|номер)?\\s*\\d+(?!\\s*км))?))(?:\\s+(?:на\\s+)?(\\d+\\s*км(?:\\s*,?\\s*ПК\\d+(?:-\\d+)?)?(?:\\s*,?\\s*зв\\d+)?))?(?:[\\s.,:;—-]+(.*))?$`,
     'i'
   );
   const mTrack = trimmed.match(trackRe);

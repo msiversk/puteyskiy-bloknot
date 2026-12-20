@@ -57,12 +57,104 @@ export interface LiveSpeechSession {
   deleteLastWord: () => boolean;
 }
 
+export interface SpeechAlternativeLike {
+  transcript: string;
+  confidence?: number;
+}
+
+export interface SpeechResultLike extends ArrayLike<SpeechAlternativeLike> {
+  isFinal: boolean;
+}
+
 interface BrowserSpeechRecognitionEvent {
   resultIndex: number;
-  results: ArrayLike<{
-    isFinal: boolean;
-    0: { transcript: string };
-  }>;
+  results: ArrayLike<SpeechResultLike>;
+}
+
+const RAILWAY_RESCORE_BIGRAMS: RegExp[] = [
+  /рамн[а-яё]+\s+рельс/gi,
+  /в\s+стык[еу](?=$|[^а-яё])/gi,
+  /по\s+эпюр[еуы]/gi,
+  /куст\s+из(?=$|[^а-яё])/gi,
+  /в\s+острие(?=$|[^а-яё])/gi,
+  /в\s+корне(?=$|[^а-яё])/gi,
+  /переводн[а-яё]+\s+(?:брус|крив)/gi,
+  /лапк[аиуе]\s+удержк/gi,
+  /стрелочн[а-яё]+\s+перевод/gi,
+  /стыков[а-яё]+\s+(?:болт|зазор|наклад)/gi,
+  /клеммн[а-яё]+\s+болт/gi,
+  /закладн[а-яё]+\s+болт/gi,
+  /серьгов[а-яё]+\s+болт/gi,
+  /рабоч[а-яё]+\s+тяг/gi,
+  /уравнительн[а-яё]+\s+(?:стык|рельс|прол[её]т)/gi,
+  /деформационн[а-яё]+\s+шв/gi,
+  /оголов[а-яё]+\s+труб/gi,
+  /мостов[а-яё]+\s+брус/gi,
+  /охранн[а-яё]+\s+брус/gi,
+  /резинокордов[а-яё]+\s+настил/gi,
+  /подрельсов[а-яё]+\s+проклад/gi,
+  /нашпальн[а-яё]+\s+проклад/gi,
+  /шпальн[а-яё]+\s+ящик/gi,
+  /главн[а-яё]+\s+пут/gi,
+  /боков[а-яё]+\s+пут/gi,
+  /при[её]мо-?\s*отправочн/gi,
+  /сортировочн[а-яё]+\s+пут/gi,
+  /ограничени[а-яё]+\s+скорост/gi,
+  /закрыти[а-яё]+\s+(?:движен|пут|стрелк)/gi,
+  /запрещается\s+эксплуатац/gi,
+  /ширин[аы]\s+колеи/gi,
+  /(?:боков|вертикальн)[а-яё]+\s+износ/gi,
+  /неприлегани[а-яё]+\s+остряк/gi,
+];
+
+const RAILWAY_RESCORE_WORDS_RE =
+  /(^|[^а-яё])(остряк|крестовин|усовик|сердечник|контррельс|изостык|эпюр|выплеск|просадк|уширени|сужени|перекос|рихтовк|подбивк|перешивк|выправк|наплавк|острожк|балласт|шпал|брусь|клемм|костыл|шплинт|скользун|замыкател|противоугон|соединител|подферменник|контругол|кювет|пикет|километр|звен|стрелк|тупик|переезд|путепровод|тоннел|пшв|пш|одр|дкр|жбр|арс|пу-?27|пу-?28|ду-?46|рельс|стык)[а-яё]*/gi;
+
+const STRAY_LATIN_WORD_RE = /(^|[^a-zа-яё])(?!iv\b|km\b|mm\b)[a-z]{3,}(?=$|[^a-zа-яё])/gi;
+
+/**
+ * Scores Web Speech API alternatives (up to maxAlternatives = 5) and picks the best
+ * railway-domain hypothesis BEFORE running the text corrector.
+ * Falls back cleanly to result[0] when the browser only provides 1 alternative.
+ */
+export function pickBestRailwayAlternative(result: SpeechResultLike): string {
+  const first = (result[0]?.transcript ?? '').trim();
+  const count = typeof result.length === 'number' ? result.length : first ? 1 : 0;
+  if (count <= 1 || !result.isFinal) return first;
+
+  let bestText = first;
+  let bestScore = -Infinity;
+
+  for (let k = 0; k < count; k += 1) {
+    const alt = result[k];
+    const text = (alt?.transcript ?? '').trim();
+    if (!text) continue;
+
+    // Slight rank prior favors alt[0] on ties; confidence gives extra credit when provided by engine
+    const conf = typeof alt.confidence === 'number' && alt.confidence > 0 ? alt.confidence : 0;
+    let score = -k * 0.65 + conf * 1.2;
+
+    for (const re of RAILWAY_RESCORE_BIGRAMS) {
+      re.lastIndex = 0;
+      const matches = text.match(re);
+      if (matches) score += matches.length * 4.0;
+    }
+
+    RAILWAY_RESCORE_WORDS_RE.lastIndex = 0;
+    const wordMatches = text.match(RAILWAY_RESCORE_WORDS_RE);
+    if (wordMatches) score += wordMatches.length * 1.8;
+
+    STRAY_LATIN_WORD_RE.lastIndex = 0;
+    const latinMatches = text.match(STRAY_LATIN_WORD_RE);
+    if (latinMatches) score -= latinMatches.length * 3.0;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestText = text;
+    }
+  }
+
+  return bestText;
 }
 
 interface BrowserSpeechRecognition {
@@ -360,7 +452,7 @@ export function startLiveSpeech(
     rec.lang = 'ru-RU';
     rec.continuous = true;
     rec.interimResults = true;
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 5;
 
     currentSessionFinal = '';
     currentInterim = '';
@@ -391,7 +483,7 @@ export function startLiveSpeech(
       // Rebuild session text safely from results list (deduplicates Android Chrome cumulative-final glitches)
       for (let i = 0; i < ev.results.length; i++) {
         const res = ev.results[i];
-        const piece = (res[0]?.transcript ?? '').trim();
+        const piece = pickBestRailwayAlternative(res);
         if (!piece) continue;
         const sep = pauseBeforeResultIndices.has(i) ? ` ${PAUSE_BOUNDARY_MARKER} ` : ' ';
         if (res.isFinal) {

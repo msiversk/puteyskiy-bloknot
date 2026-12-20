@@ -17,6 +17,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { DEFAULT_RAILWAY_RULES } from '../data/railwayDictionary';
 import {
   FontSizeMode,
   formatDefaultDateTitle,
@@ -39,6 +40,7 @@ import {
   inferObjectType,
 } from '../utils/inspectionParser';
 import { LiveSpeechSession, startLiveSpeech } from '../utils/liveSpeech';
+import { applyRailwayCorrection } from '../utils/railwayCorrector';
 import { useScreenWakeLock } from '../utils/wakeLock';
 
 export interface UndoSnapshot {
@@ -379,6 +381,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const summary = useMemo(() => computeNoteSummary(note.groups), [note.groups]);
   const breakdownLine = useMemo(() => formatObjectBreakdownLine(summary), [summary]);
+
+  // Real-time corrected display inside the big live dictation box (raw buffer stays untouched for clean ⌫ Слово)
+  const liveConfirmedDisplay = useMemo(() => {
+    if (!liveConfirmed.trim()) return '';
+    return applyRailwayCorrection(liveConfirmed, DEFAULT_RAILWAY_RULES).text;
+  }, [liveConfirmed]);
 
   const numberedGroups = useMemo(() => {
     let counter = 0;
@@ -1542,7 +1550,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <div className="live-transcript-body">
               {hasLiveText ? (
                 <>
-                  {liveConfirmed && <span>{liveConfirmed} </span>}
+                  {liveConfirmedDisplay && <span>{liveConfirmedDisplay} </span>}
                   {liveInterim && <span className="live-interim">{liveInterim}</span>}
                 </>
               ) : (

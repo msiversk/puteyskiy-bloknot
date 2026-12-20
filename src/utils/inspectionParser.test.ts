@@ -559,4 +559,59 @@ describe('inspectionParser', () => {
     expect(issoFull[0].remarkText).toContain('течь в деформационном шве');
     expect(issoFull[0].remarkText).toContain('ПДИ Иванов');
   });
+
+  it('v3.1 real iPhone Safari field screenshot & space-invariant phonetic phrase prediction', () => {
+    // 1. Exact iPhone ASR screenshot line 1: "Ссыку рамного рельса просадка"
+    const s1 = parseDictationToSegments('Стрелка 2 Ссыку рамного рельса просадка', DEFAULT_RAILWAY_RULES, true);
+    expect(s1[0].objectName).toBe('Стрелочный перевод №2');
+    expect(s1[0].remarkText).toBe('В стыке рамного рельса просадка');
+
+    // 2. Exact iPhone ASR screenshot line 6: "Высоты курам нова рельса Убрать Мусор и установить шпалы по pure"
+    const s6 = parseDictationToSegments(
+      'Стрелка 10 Высоты курам нова рельса Убрать Мусор и установить шпалы по pure',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(s6[0].objectName).toBe('Стрелочный перевод №10');
+    expect(s6[0].remarkText).toBe('В стыке рамного рельса убрать мусор и установить шпалы по эпюре');
+
+    // 3. Unseen space-shifted phonetic variants predicted automatically by Layer 2.7!
+    const unseen1 = parseDictationToSegments(
+      'Стрелка 4 выстыку рамного рельса перекос 10',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(unseen1[0].remarkText).toBe('В стыке рамного рельса перекос 10 мм');
+
+    const unseen2 = parseDictationToSegments(
+      'Стрелка 6 высоты курамного рельса выплеск',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(unseen2[0].remarkText).toBe('В стыке рамного рельса выплеск');
+
+    // 4. Exact iPhone ASR screenshot line 5: "2-ю главный путь Две 20-й километр ПК3 Уст из пяти негодным деревянных шпал"
+    const s5 = parseDictationToSegments(
+      '2-ю главный путь Две 20-й километр ПК3 Уст из пяти негодным деревянных шпал',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(s5[0].objectName).toBe('2-й главный путь');
+    expect(s5[0].remarkText).toBe('220 км ПК3 — Куст из 5 негодных деревянных шпал');
+
+    // 5. Exact iPhone ASR screenshot lines 3 & 4: mid-sentence stray capitalization cleaned, valid phrases untouched
+    const s3 = parseDictationToSegments(
+      'Стрелка 2 В корне левого остряка оборван основной Соединитель приварной',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(s3[0].remarkText).toBe('В корне левого остряка оборван основной соединитель приварной');
+
+    const s4 = parseDictationToSegments(
+      'Стрелка 2 В середине переводной кривой ширина колеи 1540 мм Уровень 18 мм правый',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(s4[0].remarkText).toBe('В середине переводной кривой ширина колеи 1540 мм уровень 18 мм правый');
+  });
 });

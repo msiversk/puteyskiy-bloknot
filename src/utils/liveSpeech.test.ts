@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PAUSE_BOUNDARY_MARKER,
+  pickBestRailwayAlternative,
   removeLastWordFromText,
   startLiveSpeech,
   stripPauseMarkers,
@@ -177,5 +178,24 @@ describe('startLiveSpeech silence tracking (v2.5)', () => {
     });
     expect(failedSession).toBeNull();
     expect(errors).toHaveLength(1);
+  });
+
+  it('v3.1 rescores maxAlternatives=5 to prefer railway phrases over everyday homophones and stray Latin', () => {
+    const picked1 = pickBestRailwayAlternative({
+      isFinal: true,
+      length: 3,
+      0: { transcript: 'высоты курам нова рельса просадка 12', confidence: 0.85 },
+      1: { transcript: 'в стыку рамного рельса просадка 12', confidence: 0.78 },
+      2: { transcript: 'высоты к рамам рельса просадка 12', confidence: 0.6 },
+    });
+    expect(picked1).toBe('в стыку рамного рельса просадка 12');
+
+    const picked2 = pickBestRailwayAlternative({
+      isFinal: true,
+      length: 2,
+      0: { transcript: 'установить шпалы по pure', confidence: 0.88 },
+      1: { transcript: 'установить шпалы по эпюре', confidence: 0.72 },
+    });
+    expect(picked2).toBe('установить шпалы по эпюре');
   });
 });
