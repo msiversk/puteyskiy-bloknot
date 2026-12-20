@@ -17,7 +17,13 @@ export const AUTO_STOP_SILENCE_MS = 120000;
 export interface LiveSpeechCallbacks {
   onLiveText: (confirmed: string, interim: string) => void;
   onError: (
-    code: 'not-supported' | 'network' | 'not-allowed' | 'unknown',
+    code:
+      | 'not-supported'
+      | 'network'
+      | 'not-allowed'
+      | 'audio-capture'
+      | 'language-not-supported'
+      | 'unknown',
     message: string,
     remainingText?: string
   ) => void;
@@ -281,7 +287,8 @@ export function startLiveSpeech(
       }
       teardownCurrentRecognizer('abort', () => {
         if (active && !fatalError && !pausedForHidden) {
-          scheduleRespawn(40);
+          // 170ms gives iOS Safari WebKit enough time to release its audio session before respawning
+          scheduleRespawn(170);
         }
       });
     }
@@ -463,6 +470,18 @@ export function startLiveSpeech(
         callbacks.onError(
           'network',
           'Нет интернета для потоковой диктовки — используйте микрофон на клавиатуре телефона.',
+          remaining
+        );
+      } else if (err === 'audio-capture') {
+        callbacks.onError(
+          'audio-capture',
+          'Микрофон занят или недоступен — используйте микрофон на клавиатуре телефона.',
+          remaining
+        );
+      } else if (err === 'language-not-supported') {
+        callbacks.onError(
+          'language-not-supported',
+          'На телефоне не установлен голосовой пакет русского языка — используйте микрофон клавиатуры.',
           remaining
         );
       } else {

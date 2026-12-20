@@ -14,9 +14,11 @@ function getSharedBeepCtx(): AudioContext | null {
   try {
     if (!sharedBeepCtx || sharedBeepCtx.state === 'closed') {
       const Ctor = getAudioContextCtor();
+      if (!Ctor) return null;
       sharedBeepCtx = new Ctor();
     }
-    if (sharedBeepCtx.state === 'suspended') {
+    const state = sharedBeepCtx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
       sharedBeepCtx.resume().catch(() => {});
     }
     return sharedBeepCtx;
@@ -34,6 +36,7 @@ export function prepareBeepAudio(): void {
 
 /**
  * Plays a short start/stop/auto-stop confirmation chime (plus Android haptic feedback).
+ * Handles iOS Safari 'suspended' and post-phone-call 'interrupted' AudioContext states.
  * Volume is 0..100 (default 50). 0 = muted.
  */
 export function playRecordBeep(
@@ -54,39 +57,47 @@ export function playRecordBeep(
   const ctx = getSharedBeepCtx();
   if (!ctx) return;
 
-  try {
-    const now = ctx.currentTime;
-    const peakGain = (clamped / 100) * 0.28;
+  const emitTones = () => {
+    try {
+      const now = ctx.currentTime;
+      const peakGain = (clamped / 100) * 0.28;
 
-    const scheduleTone = (freq: number, startOffset: number, dur: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + startOffset);
-      gain.gain.setValueAtTime(0.0001, now + startOffset);
-      gain.gain.linearRampToValueAtTime(peakGain, now + startOffset + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + dur + 0.02);
-    };
+      const scheduleTone = (freq: number, startOffset: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.0001, now + startOffset);
+        gain.gain.linearRampToValueAtTime(peakGain, now + startOffset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + dur + 0.02);
+      };
 
-    if (kind === 'start') {
-      scheduleTone(660, 0, 0.085);
-      scheduleTone(880, 0.07, 0.1);
-    } else if (kind === 'autostop') {
-      // Unmistakable double descending chime for 2-minute silence auto-stop
-      scheduleTone(780, 0, 0.08);
-      scheduleTone(560, 0.09, 0.1);
-      scheduleTone(640, 0.26, 0.08);
-      scheduleTone(440, 0.35, 0.15);
-    } else {
-      scheduleTone(780, 0, 0.08);
-      scheduleTone(520, 0.09, 0.12);
+      if (kind === 'start') {
+        scheduleTone(660, 0, 0.085);
+        scheduleTone(880, 0.07, 0.1);
+      } else if (kind === 'autostop') {
+        // Unmistakable double descending chime for 2-minute silence auto-stop
+        scheduleTone(780, 0, 0.08);
+        scheduleTone(560, 0.09, 0.1);
+        scheduleTone(640, 0.26, 0.08);
+        scheduleTone(440, 0.35, 0.15);
+      } else {
+        scheduleTone(780, 0, 0.08);
+        scheduleTone(520, 0.09, 0.12);
+      }
+    } catch {
+      // Non-fatal
     }
-  } catch {
-    // Non-fatal
+  };
+
+  if (ctx.state === 'running') {
+    emitTones();
+  } else {
+    ctx.resume().then(emitTones).catch(() => {});
   }
 }
 

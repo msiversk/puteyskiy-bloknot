@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Clock, Copy, Download, FileText, Loader2, Share2, X } from 'lucide-react';
 import { getNoteDisplayTitle, NoteItem } from '../storage/db';
 import {
+  copyTextToClipboard,
   exportNoteFile,
   formatNoteAsPlainText,
   triggerBlobDownload,
@@ -42,25 +43,26 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
         onClose();
         return;
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        const errName = (err as { name?: string })?.name;
+        if (errName === 'AbortError') return;
       }
     }
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       onNotify('Текст осмотра скопирован в буфер обмена');
       onClose();
-    } catch {
+    } else {
       onNotify('Не удалось скопировать текст');
     }
   };
 
   const handleCopyText = async () => {
     const text = formatNoteAsPlainText(note, { includeTime });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       onNotify('Текст осмотра скопирован');
       onClose();
-    } catch {
+    } else {
       onNotify('Не удалось скопировать текст');
     }
   };
@@ -110,7 +112,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ note, onClose, onNotify 
           onClose();
         })
         .catch((err) => {
-          if (err instanceof Error && err.name === 'AbortError') return;
+          const errName = (err as { name?: string })?.name;
+          if (errName === 'AbortError') return;
           triggerBlobDownload(blob, filename);
           setPreparedFile(null);
           onNotify(`Файл ${formatLabel} сохранён`);

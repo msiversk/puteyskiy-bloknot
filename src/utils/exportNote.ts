@@ -2,6 +2,7 @@ import { getNoteDisplayTitle, InspectionRemark, NoteItem } from '../storage/db';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
+  formatEditedTime,
   formatObjectBreakdownLine,
   formatTimeHM,
 } from './inspectionParser';
@@ -13,31 +14,46 @@ export interface ExportOptions {
 function formatRemarkTimeLabel(remark: InspectionRemark): string {
   const created = formatTimeHM(remark.createdAt);
   if (remark.editedAt) {
-    return `${created}, ред. ${formatTimeHM(remark.editedAt)}`;
+    return `${created}, ред. ${formatEditedTime(remark.createdAt, remark.editedAt)}`;
   }
   return created;
 }
 
+function formatShortDateDot(timestamp: number): string {
+  const d = new Date(timestamp);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}.${mm}.${yyyy}`;
+}
+
 function makeSafeFilename(note: NoteItem, ext: string): string {
+  const dateStamp = formatShortDateDot(note.createdAt);
   const base = getNoteDisplayTitle(note)
     .replace(/[^a-zA-Zа-яА-ЯёЁ0-9._\-\s]+/g, '')
     .trim()
     .replace(/\s+/g, '_')
     .replace(/^\.+|\.+$/g, '')
-    .slice(0, 50);
-  return `${base || 'osmotr'}.${ext}`;
+    .slice(0, 46);
+  const safeBase = base || 'osmotr';
+  const withDate = safeBase.includes(dateStamp) ? safeBase : `${safeBase}_${dateStamp}`;
+  return `${withDate}.${ext}`;
+}
+
+function getSeverityPrefix(text: string): string {
+  const sev = detectRemarkSeverity(text);
+  if (sev === 'closure') return '[ЗАКРЫТИЕ] ';
+  if (sev === 'restriction') return '[ОГР] ';
+  return '';
 }
 
 /**
- * Formats the complete inspection note as clean, readable plain text.
+ * Formats the complete inspection note as clean, readable plain text
+ * with explicit [ЗАКРЫТИЕ] / [ОГР] tags so critical defects stand out in chats and B&W print.
  */
 export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): string {
   const title = getNoteDisplayTitle(note);
-  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
+  const dateStr = formatShortDateDot(note.createdAt);
 
   const lines: string[] = [title, `Дата осмотра: ${dateStr}`, ''];
 
@@ -53,8 +69,9 @@ export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): s
 
     for (const remark of nonEmptyRemarks) {
       index += 1;
+      const sevPrefix = getSeverityPrefix(remark.text);
       const timeSuffix = options.includeTime ? ` [${formatRemarkTimeLabel(remark)}]` : '';
-      lines.push(`${index}. ${remark.text}${timeSuffix}`);
+      lines.push(`${index}. ${sevPrefix}${remark.text}${timeSuffix}`);
     }
 
     lines.push('');
@@ -78,7 +95,8 @@ export function formatNoteAsPlainText(note: NoteItem, options: ExportOptions): s
 }
 
 export function buildTxtBlob(note: NoteItem, options: ExportOptions): Blob {
-  const text = formatNoteAsPlainText(note, options);
+  // Use CRLF (\r\n) + UTF-8 BOM so legacy Windows 7 / 10 Notepad in PCh tech departments displays line breaks cleanly
+  const text = formatNoteAsPlainText(note, options).replace(/\r?\n/g, '\r\n');
   return new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' });
 }
 
@@ -89,13 +107,17 @@ let fontLoadPromise: Promise<{ regular: string; bold: string }> | null = null;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x2000;
-  let binary = '';
+  const parts: string[] = [];
+  const chunkSize = 0x1000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
+    const end = Math.min(i + chunkSize, bytes.length);
+    let chunkStr = '';
+    for (let j = i; j < end; j += 1) {
+      chunkStr += String.fromCharCode(bytes[j]);
+    }
+    parts.push(chunkStr);
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 async function loadPdfCyrillicFonts(): Promise<{ regular: string; bold: string }> {
@@ -188,7 +210,8 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
       doc.setFontSize(11);
       const headerLines = doc.splitTextToSize(header, maxWidth - 8) as string[];
       const headerBoxH = Math.max(7.5, headerLines.length * 5.2 + 2.5);
-      ensureSpace(headerBoxH + 3.5);
+      // Reserve room for header + at least 1 remark line so object headers never orphan at page bottom
+      ensureSpace(headerBoxH + 14);
       doc.setFillColor(
         group.highlighted ? 239 : 241,
         group.highlighted ? 246 : 245,
@@ -212,10 +235,11 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
       const severity = detectRemarkSeverity(remark.text);
       const isClosure = severity === 'closure';
       const isRestriction = severity === 'restriction';
-      const numLabel = `${String(index).padStart(2, '0')}.`;
-      const numColWidth = index >= 100 ? 12.5 : 10;
+      const sevPrefix = getSeverityPrefix(remark.text);
+      const numLabel = `${index}.`;
+      const numColWidth = index >= 100 ? 11.5 : index >= 10 ? 9 : 7.5;
       const timeSuffix = options.includeTime ? `  [${formatRemarkTimeLabel(remark)}]` : '';
-      const fullLine = `${remark.text}${timeSuffix}`;
+      const fullLine = `${sevPrefix}${remark.text}${timeSuffix}`;
 
       doc.setFont('Roboto', isClosure || isRestriction ? 'bold' : 'normal');
       doc.setFontSize(10.5);
@@ -247,6 +271,9 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
 
   const summary = computeNoteSummary(note.groups);
   const breakdownLine = formatObjectBreakdownLine(summary);
+  // Set exact font/size BEFORE measuring breakdown line wrapping!
+  doc.setFont('Roboto', 'normal');
+  doc.setFontSize(10);
   const breakdownWrapped = breakdownLine
     ? (doc.splitTextToSize(breakdownLine, maxWidth - 8) as string[])
     : [];
@@ -256,7 +283,7 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
     (summary.restrictionsCount > 0 ? 1 : 0) +
     (summary.closuresCount > 0 ? 1 : 0);
   const boxHeight = summaryLines * 6 + 9;
-  ensureSpace(boxHeight + 4);
+  ensureSpace(boxHeight + 8);
 
   y += 2;
   doc.setFillColor(248, 250, 252);
@@ -294,20 +321,38 @@ export async function buildPdfBlob(note: NoteItem, options: ExportOptions): Prom
     doc.text(`• с закрытием: ${summary.closuresCount}`, marginX + 4, sy);
   }
 
+  // Stamp page numbers ("Стр. 1 из N") on every page for reliable printing in tech departments
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('Roboto', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Стр. ${p} из ${totalPages}`, pageWidth - marginX, pageHeight - 8, {
+      align: 'right',
+    });
+  }
+
   return doc.output('blob');
 }
 
 // ---------- LAZY OFFLINE GENUINE DOCX GENERATION ----------
 
 export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Promise<Blob> {
-  const { BorderStyle, Document, Packer, Paragraph, ShadingType, TextRun } = await import('docx');
+  const {
+    AlignmentType,
+    BorderStyle,
+    Document,
+    Footer,
+    Packer,
+    PageNumber,
+    Paragraph,
+    ShadingType,
+    TextRun,
+  } = await import('docx');
 
   const title = getNoteDisplayTitle(note);
-  const dateStr = new Date(note.createdAt).toLocaleDateString('ru-RU', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  });
+  const dateStr = formatShortDateDot(note.createdAt);
 
   const children = [
     new Paragraph({
@@ -348,6 +393,9 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
     if (header) {
       children.push(
         new Paragraph({
+          keepNext: true,
+          keepLines: true,
+          indent: { left: 100 },
           spacing: { before: 200, after: 100 },
           shading: {
             type: ShadingType.CLEAR,
@@ -362,7 +410,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
           },
           children: [
             new TextRun({
-              text: ` ${header}`,
+              text: header,
               bold: true,
               size: 24,
               color: '0F172A',
@@ -378,18 +426,31 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
       const severity = detectRemarkSeverity(remark.text);
       const isClosure = severity === 'closure';
       const isRestriction = severity === 'restriction';
+      const sevPrefix = getSeverityPrefix(remark.text);
       const textColor = isClosure ? 'B91C1C' : isRestriction ? 'C2410C' : '0F172A';
       const numColor = isClosure ? 'B91C1C' : isRestriction ? 'C2410C' : '64748B';
 
       const runs: InstanceType<typeof TextRun>[] = [
         new TextRun({
-          text: `${String(index).padStart(2, '0')}. `,
+          text: `${index}. `,
           bold: true,
           size: 22,
           color: numColor,
           font: 'Arial',
         }),
       ];
+
+      if (sevPrefix) {
+        runs.push(
+          new TextRun({
+            text: sevPrefix,
+            bold: true,
+            size: 22,
+            color: textColor,
+            font: 'Arial',
+          })
+        );
+      }
 
       // Preserve explicit line breaks inside remarks for OOXML Word documents
       const textLines = remark.text.split('\n');
@@ -419,6 +480,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
 
       children.push(
         new Paragraph({
+          indent: { left: 380, hanging: 380 },
           spacing: { after: 90 },
           shading: remark.highlighted
             ? { type: ShadingType.CLEAR, fill: 'EFF6FF' }
@@ -431,8 +493,12 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
 
   const summary = computeNoteSummary(note.groups);
   const breakdownLine = formatObjectBreakdownLine(summary);
+  const hasSummaryExtra =
+    Boolean(breakdownLine) || summary.restrictionsCount > 0 || summary.closuresCount > 0;
   children.push(
     new Paragraph({
+      keepNext: hasSummaryExtra,
+      keepLines: true,
       spacing: { before: 260, after: 80 },
       border: {
         top: { color: 'CBD5E1', size: 8, style: BorderStyle.SINGLE },
@@ -452,6 +518,8 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   if (breakdownLine) {
     children.push(
       new Paragraph({
+        keepNext: summary.restrictionsCount > 0 || summary.closuresCount > 0,
+        keepLines: true,
         spacing: { after: 60 },
         children: [
           new TextRun({
@@ -468,6 +536,8 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   if (summary.restrictionsCount > 0) {
     children.push(
       new Paragraph({
+        keepNext: summary.closuresCount > 0,
+        keepLines: true,
         spacing: { after: 60 },
         children: [
           new TextRun({
@@ -485,6 +555,7 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
   if (summary.closuresCount > 0) {
     children.push(
       new Paragraph({
+        keepLines: true,
         spacing: { after: 60 },
         children: [
           new TextRun({
@@ -499,7 +570,38 @@ export async function buildDocxBlob(note: NoteItem, options: ExportOptions): Pro
     );
   }
 
-  const doc = new Document({ sections: [{ children }] });
+  const doc = new Document({
+    sections: [
+      {
+        footers: {
+          default: new Footer({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                children: [
+                  new TextRun({ text: 'Стр. ', size: 17, color: '94A3B8', font: 'Arial' }),
+                  new TextRun({
+                    children: [PageNumber.CURRENT],
+                    size: 17,
+                    color: '94A3B8',
+                    font: 'Arial',
+                  }),
+                  new TextRun({ text: ' из ', size: 17, color: '94A3B8', font: 'Arial' }),
+                  new TextRun({
+                    children: [PageNumber.TOTAL_PAGES],
+                    size: 17,
+                    color: '94A3B8',
+                    font: 'Arial',
+                  }),
+                ],
+              }),
+            ],
+          }),
+        },
+        children,
+      },
+    ],
+  });
   return Packer.toBlob(doc);
 }
 
@@ -540,32 +642,46 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+function getErrorName(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'name' in err
+    ? String((err as { name?: unknown }).name ?? '')
+    : '';
+}
+
 export async function shareOrDownloadFile(
   blob: Blob,
   filename: string,
   mimeType: string
 ): Promise<ShareFileResult> {
   if (typeof navigator !== 'undefined' && 'share' in navigator && 'canShare' in navigator) {
-    const file = new File([blob], filename, { type: mimeType });
+    let file: File | null = null;
     let canShareFile = false;
     try {
+      file = new File([blob], filename, { type: mimeType });
       canShareFile = navigator.canShare({ files: [file] });
+      // On iOS Safari 15–18, canShare({ files }) rejects 'application/json' — retry with 'text/plain' for backups
+      if (!canShareFile && mimeType === 'application/json') {
+        const plainFile = new File([blob], filename, { type: 'text/plain' });
+        if (navigator.canShare({ files: [plainFile] })) {
+          file = plainFile;
+          canShareFile = true;
+        }
+      }
     } catch {
       canShareFile = false;
     }
 
-    if (canShareFile) {
+    if (canShareFile && file) {
       try {
         await navigator.share({ files: [file] });
         return { status: 'shared' };
       } catch (err) {
-        if (err instanceof Error) {
-          if (err.name === 'AbortError') {
-            return { status: 'cancelled' };
-          }
-          if (err.name === 'NotAllowedError') {
-            return { status: 'needs-gesture', file, blob, filename };
-          }
+        const errName = getErrorName(err);
+        if (errName === 'AbortError') {
+          return { status: 'cancelled' };
+        }
+        if (errName === 'NotAllowedError') {
+          return { status: 'needs-gesture', file, blob, filename };
         }
       }
     }
@@ -599,6 +715,43 @@ export async function exportNoteFile(
 }
 
 /**
+ * Cross-browser clipboard copy with legacy execCommand('copy') fallback
+ * for older Android WebViews, older iOS Safari, and HTTP local previews.
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = clean;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Shares a plain-text snippet (single remark or single object with its remarks)
  * via native iOS/Android Share Sheet, falling back to clipboard copy on desktop.
  */
@@ -613,32 +766,12 @@ export async function sharePlainTextSnippet(
       await navigator.share({ text: clean });
       return 'shared';
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
+      if (getErrorName(err) === 'AbortError') {
         return 'cancelled';
       }
     }
   }
 
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(clean);
-      return 'copied';
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = clean;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok ? 'copied' : 'failed';
-  } catch {
-    return 'failed';
-  }
+  const ok = await copyTextToClipboard(clean);
+  return ok ? 'copied' : 'failed';
 }

@@ -5,6 +5,7 @@ export type InspectionObjectType =
   | 'haul'
   | 'switch'
   | 'track'
+  | 'crossing'
   | 'isso'
   | 'km'
   | 'general';
@@ -79,7 +80,20 @@ function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      dbPromise = null;
+      reject(err);
+      return;
+    }
 
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -130,7 +144,7 @@ async function withDB<T>(op: (db: IDBDatabase) => Promise<T>): Promise<T> {
     const db = await openDB();
     return await op(db);
   } catch (err) {
-    const name = err instanceof DOMException ? err.name : '';
+    const name = (err as { name?: string })?.name ?? '';
     if (name === 'InvalidStateError' || name === 'TransactionInactiveError') {
       dbPromise = null;
       const freshDb = await openDB();
@@ -156,8 +170,12 @@ function txComplete(tx: IDBTransaction): Promise<void> {
 }
 
 export function generateId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID();
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Non-secure HTTP context or older WebView fallback
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -346,11 +364,12 @@ export async function saveAutoBackupSnapshot(notes: NoteItem[]): Promise<void> {
 
 export async function loadAutoBackupSnapshot(): Promise<AutoBackupSnapshot | null> {
   try {
-    const db = await openDB();
-    const tx = db.transaction(STORE_SETTINGS, 'readonly');
-    const row = await txDone(tx.objectStore(STORE_SETTINGS).get('autoBackupSnapshot'));
-    if (!row?.value || !Array.isArray(row.value.notes)) return null;
-    return row.value as AutoBackupSnapshot;
+    return await withDB(async (db) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readonly');
+      const row = await txDone(tx.objectStore(STORE_SETTINGS).get('autoBackupSnapshot'));
+      if (!row?.value || !Array.isArray(row.value.notes)) return null;
+      return row.value as AutoBackupSnapshot;
+    });
   } catch {
     return null;
   }

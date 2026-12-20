@@ -480,7 +480,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <input
                         ref={backupInputRef}
                         type="file"
-                        accept="application/json"
+                        accept=".json,application/json"
                         style={{ display: 'none' }}
                         onChange={(e) => {
                           const f = e.target.files?.[0];

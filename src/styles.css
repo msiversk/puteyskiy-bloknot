@@ -136,11 +136,14 @@ button {
   border: none;
   background: none;
   padding: 0;
+  touch-action: manipulation;
 }
 
 /* ---------- APP SHELL ---------- */
 .app-shell {
   display: flex;
+  height: 100%;
+  height: 100vh;
   height: 100dvh;
   width: 100%;
   overflow: hidden;
@@ -377,7 +380,7 @@ button {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
-  font-size: 14.5px;
+  font-size: 16px;
   outline: none;
 }
 
@@ -1648,8 +1651,12 @@ button {
 /* ---------- MODALS ---------- */
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: rgba(15, 23, 42, 0.56);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-end;
@@ -1667,6 +1674,7 @@ button {
 .modal-sheet {
   width: 100%;
   max-width: 600px;
+  max-height: 90vh;
   max-height: 90dvh;
   background: var(--surface);
   border-radius: 18px 18px 0 0;
@@ -1818,7 +1826,7 @@ button {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 14.5px;
+  font-size: 16px;
   outline: none;
 }
 
@@ -1837,14 +1845,17 @@ button {
 }
 
 .segmented-btn {
-  height: 36px;
+  min-height: 38px;
+  padding: 4px 6px;
   border-radius: 7px;
   font-size: 13px;
+  line-height: 1.15;
   font-weight: 700;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   gap: 5px;
 }
 
@@ -2143,11 +2154,11 @@ button {
 }
 
 .tg-search-input {
-  height: 36px;
+  height: 38px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: var(--surface-input);
-  font-size: 14.5px;
+  font-size: 16px;
   padding: 0 32px 0 34px;
 }
 
@@ -2552,9 +2563,13 @@ button {
 /* ---------- UNIFIED CENTERED DELETE CONFIRMATION DIALOG ---------- */
 .confirm-backdrop {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 70;
   background: rgba(15, 23, 42, 0.56);
+  -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
@@ -2886,6 +2901,21 @@ button {
   color: #ffffff;
 }
 
+@media (max-width: 380px) {
+  .live-controls-bar {
+    grid-template-columns: 1.05fr 1.2fr 0.85fr;
+    gap: 5px;
+    padding: 6px 8px 5px;
+  }
+
+  .live-ctrl-btn {
+    font-size: 11.5px;
+    padding: 0 4px;
+    gap: 3px;
+    min-width: 0;
+  }
+}
+
 .live-ctrl-btn.erase {
   background: var(--danger-soft);
   border-color: var(--danger-border);
@@ -3001,10 +3031,16 @@ button {
 }
 
 .plain-doc-header .editor-title-input {
+  width: 100%;
   margin-bottom: 2px;
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 800;
   line-height: 1.25;
+  resize: none;
+  overflow: hidden;
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .plain-doc-date {
@@ -3015,9 +3051,9 @@ button {
 
 .plain-doc-gesture-hint {
   margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-faint);
-  line-height: 1.35;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.38;
 }
 
 .plain-doc-empty {
@@ -3184,10 +3220,23 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
-  padding-top: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
+}
+
+.plain-action-bar .mini-btn {
+  height: 42px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.plain-action-bar .mini-btn.danger {
+  margin-left: auto;
 }
 
 .plain-inline-links {
@@ -3265,34 +3314,16 @@ button {
 .delete-undo-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 8px;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 14px;
+  border-radius: 9px;
   border: none;
   background: var(--accent);
   color: #ffffff;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
-}
-
-/* Font size scaling for plain document sheet */
-.font-large .plain-obj-title,
-.font-large .plain-obj-input {
-  font-size: 19px;
-}
-
-.font-large .plain-remark-text {
-  font-size: 17.5px;
-}
-
-.font-xlarge .plain-obj-title,
-.font-xlarge .plain-obj-input {
-  font-size: 21px;
-}
-
-.font-xlarge .plain-remark-text {
-  font-size: 19.5px;
 }
 
 @media (max-width: 859px) {
@@ -3316,4 +3347,86 @@ button {
   .plain-doc-section.is-first {
     margin-top: 8px;
   }
+}
+
+/* Font size scaling for plain document sheet (placed AFTER mobile media query so it ALWAYS scales!) */
+.font-large .plain-doc-header .editor-title-input {
+  font-size: 22px;
+}
+
+.font-large .plain-obj-title,
+.font-large .plain-obj-input {
+  font-size: 19px;
+}
+
+.font-large .plain-remark-text,
+.font-large .plain-remark-row .remark-input {
+  font-size: 17.5px;
+  line-height: 1.46;
+}
+
+.font-large .plain-remark-num {
+  font-size: 15px;
+  min-width: 24px;
+}
+
+.font-large .plain-doc-summary,
+.font-large .plain-summary-total {
+  font-size: 16px;
+}
+
+.font-large .plain-summary-breakdown {
+  font-size: 14.5px;
+}
+
+.font-xlarge .plain-doc-header .editor-title-input {
+  font-size: 25px;
+}
+
+.font-xlarge .plain-doc-date,
+.font-xlarge .plain-doc-gesture-hint {
+  font-size: 14.5px;
+}
+
+.font-xlarge .plain-obj-title,
+.font-xlarge .plain-obj-input {
+  font-size: 22px;
+}
+
+.font-xlarge .plain-remark-text,
+.font-xlarge .plain-remark-row .remark-input {
+  font-size: 20.5px;
+  line-height: 1.48;
+}
+
+.font-xlarge .plain-remark-num {
+  font-size: 17px;
+  min-width: 27px;
+  padding-top: 3px;
+}
+
+.font-xlarge .remark-time {
+  font-size: 12.5px;
+  padding-top: 5px;
+}
+
+.font-xlarge .plain-doc-summary,
+.font-xlarge .plain-summary-total {
+  font-size: 17.5px;
+}
+
+.font-xlarge .plain-summary-breakdown {
+  font-size: 16px;
+}
+
+/* Legacy iOS 13–14 / Android 7–9 touch scrolling & landscape safe-area support */
+.notes-list,
+.editor-scroll,
+.modal-body {
+  -webkit-overflow-scrolling: touch;
+}
+
+.app-shell {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }

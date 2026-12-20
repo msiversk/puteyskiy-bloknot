@@ -409,7 +409,7 @@ export const NoteListItem: React.FC<NoteListItemProps> = ({
                     <span className="tg-badge closure">Закр {sum.closuresCount}</span>
                   )}
                   {sum.restrictionsCount > 0 && (
-                    <span className="tg-badge odr">ОДР {sum.restrictionsCount}</span>
+                    <span className="tg-badge odr">Огр {sum.restrictionsCount}</span>
                   )}
                   <span className="tg-badge count">{sum.totalRemarks}</span>
                 </div>

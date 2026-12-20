@@ -28,7 +28,7 @@ import {
   getNotePreviewText,
   parseDictationToSegments,
 } from './utils/inspectionParser';
-import { shareOrDownloadFile } from './utils/exportNote';
+import { shareOrDownloadFile, triggerBlobDownload } from './utils/exportNote';
 import { NoteEditor, UndoSnapshot } from './components/NoteEditor';
 import { NoteListItem } from './components/NoteListItem';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
@@ -60,13 +60,17 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 860px)').matches : false
   );
   const [showIosBrowserHint, setShowIosBrowserHint] = useState(() => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const isStandalone =
-      window.matchMedia?.('(display-mode: standalone)').matches ||
-      Boolean((navigator as unknown as { standalone?: boolean }).standalone);
-    const dismissed = window.localStorage?.getItem('pb_ios_hint_dismissed') === '1';
-    return isIos && !isStandalone && !dismissed;
+    try {
+      if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+      const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      const isStandalone =
+        window.matchMedia?.('(display-mode: standalone)').matches ||
+        Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+      const dismissed = window.localStorage?.getItem('pb_ios_hint_dismissed') === '1';
+      return isIos && !isStandalone && !dismissed;
+    } catch {
+      return false;
+    }
   });
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -119,8 +123,12 @@ export const App: React.FC = () => {
     const mq = window.matchMedia('(min-width: 860px)');
     const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
     setIsDesktopViewport(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
   }, []);
 
   useEffect(() => {
@@ -196,7 +204,7 @@ export const App: React.FC = () => {
               remarks: [
                 {
                   id: generateId(),
-                  text: 'Просадка 18 мм, закрытие пути',
+                  text: 'Просадка 38 мм, закрытие пути',
                   createdAt: now,
                 },
                 {
@@ -208,7 +216,11 @@ export const App: React.FC = () => {
             },
           ],
         };
-        await saveNote(starter);
+        try {
+          await saveNote(starter);
+        } catch {
+          // Allow working in-memory if storage quota is full or private mode blocks IndexedDB
+        }
         setNotes([starter]);
         setActiveNoteId(starter.id);
       } else {
@@ -247,7 +259,17 @@ export const App: React.FC = () => {
     return notes.filter((n) => {
       const displayTitle = getNoteDisplayTitle(n).toLowerCase();
       const body = getNotePreviewText(n).toLowerCase();
-      return displayTitle.includes(q) || body.includes(q);
+      const d = new Date(n.createdAt);
+      const shortDate = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+      const longDate = d
+        .toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+        .toLowerCase();
+      return (
+        displayTitle.includes(q) ||
+        body.includes(q) ||
+        shortDate.includes(q) ||
+        longDate.includes(q)
+      );
     });
   }, [notes, searchQuery]);
 
@@ -255,7 +277,11 @@ export const App: React.FC = () => {
 
   const handleCreateNote = async () => {
     const fresh = createEmptyNote();
-    await saveNote(fresh);
+    try {
+      await saveNote(fresh);
+    } catch {
+      notify('Хранилище переполнено — осмотр открыт в памяти');
+    }
     setNotes((prev) => [fresh, ...prev]);
     setActiveNoteId(fresh.id);
     setNewlyCreatedNoteId(fresh.id);
@@ -269,8 +295,13 @@ export const App: React.FC = () => {
         setUndoSnapshot((prev) => (prev?.noteId === noteId ? null : prev));
       }
       setNotes((prev) => {
+        const isPinOnly = Object.keys(patch).length === 1 && 'pinned' in patch;
         const next = prev
-          .map((n) => (n.id === noteId ? { ...n, ...patch, updatedAt: Date.now() } : n))
+          .map((n) =>
+            n.id === noteId
+              ? { ...n, ...patch, updatedAt: isPinOnly ? n.updatedAt : Date.now() }
+              : n
+          )
           .sort((a, b) => {
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
             return b.updatedAt - a.updatedAt;
@@ -291,7 +322,7 @@ export const App: React.FC = () => {
     try {
       await deleteNote(noteId);
     } catch {
-      notify('Не удалось удалить заметку из хранилища');
+      notify('Не удалось удалить осмотр из хранилища');
       return;
     }
     const remaining = notesRef.current.filter((n) => n.id !== noteId);
@@ -304,7 +335,7 @@ export const App: React.FC = () => {
     // Always sync internal backup snapshot (including empty []) so deleted notes never resurrect on reload!
     void saveAutoBackupSnapshot(remaining);
     if (undoSnapshot?.noteId === noteId) setUndoSnapshot(null);
-    notify('Заметка удалена');
+    notify('Осмотр удалён');
   };
 
   // ---------- SETTINGS & BACKUP ----------
@@ -312,7 +343,11 @@ export const App: React.FC = () => {
   const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    await saveSettings(next);
+    try {
+      await saveSettings(next);
+    } catch {
+      // Non-fatal in private mode / quota-exceeded storage
+    }
   };
 
   const handleExportBackup = async () => {
@@ -332,6 +367,9 @@ export const App: React.FC = () => {
 
     const res = await shareOrDownloadFile(blob, filename, 'application/json');
     if (res.status === 'cancelled') return;
+    if (res.status === 'needs-gesture') {
+      triggerBlobDownload(blob, filename);
+    }
 
     const now = Date.now();
     await handleUpdateSettings({ lastBackupAt: now });
@@ -344,7 +382,16 @@ export const App: React.FC = () => {
 
   const handleImportBackup = async (file: File) => {
     try {
-      const text = await file.text();
+      // FileReader fallback for older iOS Safari < 14.1 and Android Chrome < 76 (no Blob.prototype.text)
+      const text =
+        typeof file.text === 'function'
+          ? await file.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result ?? ''));
+              reader.onerror = () => reject(reader.error ?? new Error('FileReader error'));
+              reader.readAsText(file);
+            });
       const parsed = JSON.parse(text);
       const incomingNotes: NoteItem[] = Array.isArray(parsed.notes) ? parsed.notes : [];
       if (incomingNotes.length === 0) {
@@ -360,6 +407,7 @@ export const App: React.FC = () => {
 
       const reloaded = await getAllNotes();
       setNotes(reloaded);
+      void saveAutoBackupSnapshot(reloaded);
       if (!activeNoteId && reloaded[0]) setActiveNoteId(reloaded[0].id);
 
       const addedNew = toAdd.filter((n) => !existingIds.has(n.id)).length;

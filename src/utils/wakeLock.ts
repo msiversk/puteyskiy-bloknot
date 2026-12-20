@@ -15,7 +15,13 @@ type WakeLockSentinelLike = {
 export function useScreenWakeLock(enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
-    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    const navWake =
+      typeof navigator !== 'undefined'
+        ? (navigator as unknown as {
+            wakeLock?: { request?: (type: 'screen') => Promise<WakeLockSentinelLike> };
+          }).wakeLock
+        : undefined;
+    if (!navWake || typeof navWake.request !== 'function') return;
 
     let active = true;
     let sentinel: WakeLockSentinelLike | null = null;

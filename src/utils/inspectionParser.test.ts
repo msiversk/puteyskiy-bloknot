@@ -158,7 +158,7 @@ describe('inspectionParser', () => {
     expect(segs).toHaveLength(1);
     expect(detectRemarkSeverity('Закрыть люк лотка')).toBe('normal');
     expect(detectRemarkSeverity('ОДР в 2040 км ПК2')).toBe('restriction');
-    expect(detectRemarkSeverity('Излом рельса в стыке')).toBe('restriction');
+    expect(detectRemarkSeverity('Излом рельса в стыке')).toBe('closure');
   });
 
   it('round-trips unified document text editing while preserving timestamps and highlights', () => {
@@ -456,5 +456,107 @@ describe('inspectionParser', () => {
 
     const nounSled = parseDictationToSegments('На остряке виден след', DEFAULT_RAILWAY_RULES, true);
     expect(nounSled[0].remarkText).toBe('На остряке виден след');
+  });
+
+  it('v3.0 railway expert field audit: БДП closures/restrictions, crossings breakdown, reverse coords, ИССО, and defect codes', () => {
+    // 1. False closure guard ("стыковой зазор закрыт", "водоотвод закрыт льдом") vs true closures
+    expect(detectRemarkSeverity('Выплеск в стыке и стыковой зазор закрыт')).toBe('normal');
+    expect(detectRemarkSeverity('Водоотвод закрыт льдом')).toBe('normal');
+    expect(detectRemarkSeverity('Закрытый переезд, закрыть шлагбаум')).toBe('normal');
+    expect(detectRemarkSeverity('На переезде выплеск, путь закрыт для движения поездов')).toBe('closure');
+    expect(detectRemarkSeverity('На переезде закрыть движение по 1-му пути')).toBe('closure');
+    expect(detectRemarkSeverity('Запрещается эксплуатация стрелочного перевода')).toBe('closure');
+    expect(detectRemarkSeverity('Излом правого рамного рельса, запись в ДУ-46 о закрытии пути')).toBe('closure');
+    expect(detectRemarkSeverity('Лопнула плеть, угроза выброса пути')).toBe('closure');
+    expect(detectRemarkSeverity('Разрыв уравнительного стыка')).toBe('closure');
+
+    // 2. Speed restrictions in all cases + 4th degree + clause-local negation + installed speed guard
+    expect(detectRemarkSeverity('Пропуск поездов с ограничением скорости 25 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Запись в ДУ-46 об ограничении')).toBe('restriction');
+    expect(detectRemarkSeverity('Снижение скорости движения до 40 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Выдать 40 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Следовать со скоростью не более 15 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Уширение 1546 мм, 4 степень')).toBe('restriction');
+    expect(detectRemarkSeverity('Ранее выданное ограничение снято, выдано ограничение 25 км/ч')).toBe('restriction');
+    expect(detectRemarkSeverity('Ослаблены болты при установленной скорости 80 км/ч')).toBe('normal');
+
+    // 3. Reverse coordinate order ("105 км 3 пикет 2 звено") AND forward ("68 км пикет 3 звено 2")
+    const revCoords = parseDictationToSegments(
+      'Перегон Сиверская Строганово 105 км 3 пикет 2 звено ослабление стыковых болтов',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gRevCoords } = appendSegmentsToGroups([], revCoords, 1000);
+    expect(gRevCoords[0].remarks[0].text).toContain('105 км ПК3 зв2');
+    const fwdCoords = parseDictationToSegments(
+      'Перегон Сиверская Строганово 68 километр пикет 3 звено 2 пученый горб 22',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gFwdCoords } = appendSegmentsToGroups([], fwdCoords, 1000);
+    expect(gFwdCoords[0].remarks[0].text).toContain('68 км ПК3 зв2 пучинный горб 22 мм');
+
+    // 4. Composite "км ПК + путь", fractional turnout 1/3, тупик, сортировочный/вытяжной, ИССО & Переезд separate breakdown
+    const compTrack = parseDictationToSegments(
+      'на сто сорок втором километре пикет 5 по второму главному пути выпуск в стыку просадка 18 выдать 40 километров в час',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(compTrack).toHaveLength(1);
+    expect(compTrack[0].objectName).toBe('2-й главный путь');
+    expect(compTrack[0].remarkText).toBe('142 км ПК5 — выплеск в стыке просадка 18 мм выдать 40 км/ч');
+
+    const fracSwitch = parseDictationToSegments(
+      'стрелочный перевод 1/3, вертикальный износ правого остряка 6 миллиметров',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(fracSwitch[0].objectName).toBe('Стрелочный перевод №1/3');
+
+    const tupikAndSort = parseDictationToSegments(
+      'тупик номер 3 нет бруса упора. По пятому сортировочному пути скрепление арс ослаблены клеймовые и заплатные болты 6 штук',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gTracks } = appendSegmentsToGroups([], tupikAndSort, 1000);
+    expect(gTracks.map((g) => g.objectName)).toEqual(['Тупик №3', '5-й сортировочный путь']);
+    expect(gTracks[1].remarks[0].text).toContain('Скрепление АРС ослаблены клеммные и закладные болты');
+
+    // 5. Crossings are counted separately from ИССО, and empty remarks are excluded from totalRemarks
+    const issoAndCross = parseDictationToSegments(
+      'На 72 км ПК3 мост подмыв конуса насыпи, на 74 км ПК1 переезд погнута планка габарита',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const { groups: gMix } = appendSegmentsToGroups([], issoAndCross, 1000);
+    gMix[0].remarks.push({ id: 'empty-1', text: '   ', createdAt: 1000 });
+    const sumMix = computeNoteSummary(gMix);
+    expect(sumMix.totalRemarks).toBe(2);
+    expect(sumMix.objectBreakdown.isso).toBe(1);
+    expect(sumMix.objectBreakdown.crossings).toBe(1);
+    expect(formatObjectBreakdownLine(sumMix)).toBe('По объектам: переезды — 1, ИССО — 1');
+
+    // 6. Defect codes НТД/ЦП + valid words ("буксование") + ПДИ + ЖБР-65ПШ + ordinals on опоры/пролёты
+    const defects = parseDictationToSegments(
+      '72 км ПК8 ОДР код двадцать один точка один, дэ эр код 53 точка 1, буксование, раслоение код 30 в точка 2, проверить рдм 2 и записать в пу 27',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(defects[0].remarkText).toContain('код 21.1');
+    expect(defects[0].remarkText).toContain('ДР код 53.1');
+    expect(defects[0].remarkText).toContain('буксование');
+    expect(defects[0].remarkText).toContain('расслоение код 30В.2');
+    expect(defects[0].remarkText).toContain('РДМ-2');
+    expect(defects[0].remarkText).toContain('ПУ-27');
+
+    const issoFull = parseDictationToSegments(
+      'Мост на 143 км ПК4 плюс 25 подмыв второй опоры, течь в деф шве, осмотр провёл пэ дэ и Иванов',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    expect(issoFull[0].objectName).toBe('Мост 143 км ПК4+25');
+    expect(issoFull[0].remarkText).toContain('Подмыв 2-й опоры');
+    expect(issoFull[0].remarkText).toContain('течь в деформационном шве');
+    expect(issoFull[0].remarkText).toContain('ПДИ Иванов');
   });
 });

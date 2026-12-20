@@ -33,8 +33,10 @@ import { triggerHaptic } from '../utils/haptics';
 import {
   computeNoteSummary,
   detectRemarkSeverity,
+  formatEditedTime,
   formatObjectBreakdownLine,
   formatTimeHM,
+  inferObjectType,
 } from '../utils/inspectionParser';
 import { LiveSpeechSession, startLiveSpeech } from '../utils/liveSpeech';
 import { useScreenWakeLock } from '../utils/wakeLock';
@@ -82,12 +84,25 @@ const AutoTextarea: React.FC<{
   value: string;
   disabled?: boolean;
   placeholder?: string;
+  className?: string;
+  enterKeyHint?: 'enter' | 'done' | 'go' | 'next' | 'previous' | 'search' | 'send';
   fontSize: FontSizeMode;
   onChange: (val: string) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   onBlur?: () => void;
   textareaRef?: (el: HTMLTextAreaElement | null) => void;
-}> = ({ value, disabled, placeholder, fontSize, onChange, onKeyDown, onBlur, textareaRef }) => {
+}> = ({
+  value,
+  disabled,
+  placeholder,
+  className = 'remark-input',
+  enterKeyHint = 'next',
+  fontSize,
+  onChange,
+  onKeyDown,
+  onBlur,
+  textareaRef,
+}) => {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
 
   const resize = () => {
@@ -99,10 +114,15 @@ const AutoTextarea: React.FC<{
 
   useEffect(() => {
     const el = localRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => resize());
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => resize());
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    // Fallback for iOS 13.0–13.3 without ResizeObserver
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
   }, []);
 
   useEffect(() => {
@@ -117,9 +137,9 @@ const AutoTextarea: React.FC<{
         localRef.current = el;
         textareaRef?.(el);
       }}
-      className="remark-input"
+      className={className}
       rows={1}
-      enterKeyHint="next"
+      enterKeyHint={enterKeyHint}
       value={value}
       disabled={disabled}
       placeholder={placeholder}
@@ -147,7 +167,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onOpenShare,
   onNotify,
 }) => {
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const editorScrollRef = useRef<HTMLDivElement | null>(null);
   const speechSessionRef = useRef<LiveSpeechSession | null>(null);
   const dictationSessionIdRef = useRef<string | null>(null);
@@ -236,6 +256,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       return;
     }
     const t = e.touches[0];
+    // Only trigger swipe-back from the left edge (<= 40px) so diagonal scrolling in gloves never exits the inspection
+    if (t.clientX > 40) {
+      return;
+    }
     backSwipeStartRef.current = { x: t.clientX, y: t.clientY };
     isBackSwipingRef.current = false;
     backSwipeXRef.current = 0;
@@ -393,7 +417,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (!longPressStartPos.current || !longPressTimerRef.current) return;
     const dx = Math.abs(e.clientX - longPressStartPos.current.x);
     const dy = Math.abs(e.clientY - longPressStartPos.current.y);
-    if (dx > 8 || dy > 8) {
+    // 20px drift tolerance so a gloved finger moving slightly while walking never cancels long-press
+    if (dx > 20 || dy > 20) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
@@ -415,7 +440,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     deleteUndoTimerRef.current = window.setTimeout(() => {
       deleteUndoTimerRef.current = null;
       setDeletedUndo(null);
-    }, 5500);
+    }, 8500);
   };
 
   const handleRestoreDeleted = () => {
@@ -462,14 +487,28 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     onNotify(nextState ? 'Строка выделена' : 'Выделение снято');
   };
 
+  const formatShortNoteContext = () => {
+    const d = new Date(note.createdAt);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    const shortDate = `${dd}.${mm}.${yyyy}`;
+    const title = note.title.trim();
+    return title ? `${title} (${shortDate})` : `Осмотр от ${shortDate}`;
+  };
+
   const handleShareSingleRemark = async (group: InspectionGroup, remark: InspectionRemark) => {
     setActionRemarkId(null);
-    const obj = group.objectName.trim();
-    const text = obj ? `${obj} — ${remark.text.trim()}` : remark.text.trim();
-    if (!text) {
+    const cleanText = remark.text.trim();
+    if (!cleanText) {
       onNotify('Строка пустая');
       return;
     }
+    const sev = detectRemarkSeverity(cleanText);
+    const sevTag = sev === 'closure' ? '[ЗАКРЫТИЕ] ' : sev === 'restriction' ? '[ОГР] ' : '';
+    const obj = group.objectName.trim();
+    const body = obj ? `${obj} — ${sevTag}${cleanText}` : `${sevTag}${cleanText}`;
+    const text = `${formatShortNoteContext()}\n${body}`;
     const res = await sharePlainTextSnippet(text);
     if (res === 'copied') {
       onNotify('Замечание скопировано в буфер');
@@ -481,17 +520,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const handleShareSingleGroup = async (group: InspectionGroup) => {
     setActionGroupId(null);
     const header = group.objectName.trim();
-    const lines: string[] = [];
+    const lines: string[] = [formatShortNoteContext()];
     if (header) lines.push(`${header}:`);
-    group.remarks.forEach((r, i) => {
+    let count = 0;
+    group.remarks.forEach((r) => {
       const t = r.text.trim();
-      if (t) lines.push(`${i + 1}. ${t}`);
+      if (!t) return;
+      count += 1;
+      const sev = detectRemarkSeverity(t);
+      const sevTag = sev === 'closure' ? '[ЗАКРЫТИЕ] ' : sev === 'restriction' ? '[ОГР] ' : '';
+      lines.push(`${count}. ${sevTag}${t}`);
     });
-    const text = lines.join('\n').trim();
-    if (!text) {
+    if (count === 0 && !header) {
       onNotify('В этом объекте пока нет текста');
       return;
     }
+    const text = lines.join('\n').trim();
     const res = await sharePlainTextSnippet(text);
     if (res === 'copied') {
       onNotify('Объект скопирован в буфер');
@@ -502,7 +546,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const handleRenameGroup = (groupId: string, objectName: string) => {
     onUpdateNote({
-      groups: note.groups.map((g) => (g.id === groupId ? { ...g, objectName } : g)),
+      groups: note.groups.map((g) =>
+        g.id === groupId
+          ? { ...g, objectName, objectType: inferObjectType(objectName) }
+          : g
+      ),
     });
   };
 
@@ -647,7 +695,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const now = Date.now();
     const newGroup: InspectionGroup = {
       id: generateId(),
-      objectName: 'Стрелочный перевод №',
+      objectName: '',
+      objectType: 'general',
       createdAt: now,
       remarks: [{ id: generateId(), text: '', createdAt: now }],
     };
@@ -661,7 +710,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const el = groupInputRefs.current.get(newGroup.id);
     if (el) {
       el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
     }
   };
 
@@ -710,8 +758,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     dictationSessionIdRef.current = generateId();
     setLiveConfirmed('');
     setLiveInterim('');
-
-    playRecordBeep('start', soundVolume, vibrationEnabled);
 
     const session = startLiveSpeech({
       onLiveText: (confirmed, interim) => {
@@ -782,7 +828,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           });
         }
 
-        if (code === 'network' || code === 'not-supported') {
+        if (
+          code === 'network' ||
+          code === 'not-supported' ||
+          code === 'audio-capture' ||
+          code === 'language-not-supported'
+        ) {
           setKeyboardDraft('');
           setKeyboardModalOpen(true);
         }
@@ -817,6 +868,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       return;
     }
 
+    playRecordBeep('start', soundVolume, vibrationEnabled);
     speechSessionRef.current = session;
     setIsRecording(true);
     setElapsedSec(0);
@@ -1065,7 +1117,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               }}
             >
               <Pin size={16} />
-              {note.pinned ? 'Открепить заметку' : 'Закрепить вверху'}
+              {note.pinned ? 'Открепить осмотр' : 'Закрепить вверху'}
             </button>
             <button
               className="overflow-item danger"
@@ -1101,12 +1153,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           {/* DOCUMENT TITLE, DATE & QUIET 1-LINE GESTURE HINT */}
           {!isRecording && (
             <div className="plain-doc-header" onClick={(e) => e.stopPropagation()}>
-              <input
-                ref={titleInputRef}
+              <AutoTextarea
                 className="editor-title-input"
+                enterKeyHint="done"
+                fontSize={fontSize}
                 value={note.title}
-                onChange={(e) => onUpdateNote({ title: e.target.value })}
                 placeholder={datePlaceholder}
+                textareaRef={(el) => {
+                  titleInputRef.current = el;
+                }}
+                onChange={(val) => onUpdateNote({ title: val.replace(/\r?\n/g, ' ') })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
               />
               <div className="plain-doc-date">{dateLabel}</div>
               {summary.totalRemarks > 0 && (
@@ -1209,7 +1271,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               className="plain-obj-input"
                               autoFocus
                               value={group.objectName}
-                              placeholder="Название объекта (стрелка, путь, мост…)"
+                              placeholder="Стрелка №…, путь, тупик, мост…"
                               onChange={(e) => handleRenameGroup(group.id, e.target.value)}
                               onBlur={() => setEditingGroupId(null)}
                               onKeyDown={(e) => {
@@ -1231,10 +1293,18 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                           >
                             <button
                               type="button"
+                              className="mini-btn"
+                              onClick={() => handleAddManualRemark(group.id)}
+                            >
+                              <Plus size={15} />
+                              Строка
+                            </button>
+                            <button
+                              type="button"
                               className={`mini-btn ${group.highlighted ? 'highlight-on' : ''}`}
                               onClick={() => toggleGroupHighlight(group.id)}
                             >
-                              <Highlighter size={14} />
+                              <Highlighter size={15} />
                               {group.highlighted ? 'Снять' : 'Выделить'}
                             </button>
                             <button
@@ -1242,7 +1312,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               className="mini-btn accent"
                               onClick={() => handleShareSingleGroup(group)}
                             >
-                              <Share2 size={14} />
+                              <Share2 size={15} />
                               Поделиться
                             </button>
                             <button
@@ -1250,7 +1320,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               className="mini-btn danger"
                               onClick={() => handleRequestDeleteGroup(group)}
                             >
-                              <Trash2 size={14} />
+                              <Trash2 size={15} />
                               Удалить
                             </button>
                           </div>
@@ -1336,6 +1406,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                     else remarkInputRefs.current.delete(remark.id);
                                   }}
                                   onKeyDown={(ev) => handleRemarkKeyDown(ev, group, remark)}
+                                  onBlur={() => {
+                                    setEditingRemarkId((cur) => (cur === remark.id ? null : cur));
+                                  }}
                                   onChange={(val) => handleEditRemark(group.id, remark.id, val)}
                                 />
                               ) : (
@@ -1352,7 +1425,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                 {formatTimeHM(remark.createdAt)}
                                 {remark.editedAt && (
                                   <span className="remark-time-edited">
-                                    ред. {formatTimeHM(remark.editedAt)}
+                                    ред. {formatEditedTime(remark.createdAt, remark.editedAt)}
                                   </span>
                                 )}
                               </span>
@@ -1369,7 +1442,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                   className={`mini-btn ${remark.highlighted ? 'highlight-on' : ''}`}
                                   onClick={() => toggleRemarkHighlight(group.id, remark.id)}
                                 >
-                                  <Highlighter size={14} />
+                                  <Highlighter size={15} />
                                   {remark.highlighted ? 'Снять' : 'Выделить'}
                                 </button>
                                 <button
@@ -1377,7 +1450,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                   className="mini-btn accent"
                                   onClick={() => handleShareSingleRemark(group, remark)}
                                 >
-                                  <Share2 size={14} />
+                                  <Share2 size={15} />
                                   Поделиться
                                 </button>
                                 <button
@@ -1385,7 +1458,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                                   className="mini-btn danger"
                                   onClick={() => handleDeleteRemark(group.id, remark.id)}
                                 >
-                                  <Trash2 size={14} />
+                                  <Trash2 size={15} />
                                   Удалить
                                 </button>
                               </div>
@@ -1475,7 +1548,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               ) : (
                 <span className="live-placeholder">
                   {awaitingNewObject
-                    ? 'Скажите название объекта (Стрелка 12, Путь 3, Мост…) и нажмите «+ Замечание»'
+                    ? 'Скажите название объекта (Стрелка 12, Путь 3, Мост…) и нажмите «Создать»'
                     : liveStatus === 'saved'
                       ? 'Прошлая фраза уже в осмотре — назовите следующую стрелку, путь или замечание…'
                       : 'Говорите — слова появятся здесь крупными буквами...'}
@@ -1486,7 +1559,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <div className="live-hint">
               {awaitingNewObject ? (
                 <>
-                  Нажмите <strong>«+ Замечание»</strong>, чтобы зафиксировать название объекта, или
+                  Нажмите <strong>«Создать»</strong>, чтобы зафиксировать название объекта, или
                   продиктуйте сразу с замечанием
                 </>
               ) : (
@@ -1606,13 +1679,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           aria-labelledby="confirm-del-obj-title"
         >
           <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="confirm-icon-wrap">
+            <div className="confirm-icon-circle">
               <AlertTriangle size={24} />
             </div>
             <h3 id="confirm-del-obj-title" className="confirm-title">
               Удалить объект?
             </h3>
-            <p className="confirm-desc">
+            <p className="confirm-warning-text">
               Будет удалён объект{' '}
               <strong>«{groupPendingDelete.objectName.trim() || 'Без названия'}»</strong> и{' '}
               {pluralizeRemarksRu(
@@ -1623,14 +1696,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             <div className="confirm-actions">
               <button
                 type="button"
-                className="confirm-btn cancel"
+                className="btn-secondary confirm-btn"
                 onClick={() => setConfirmDeleteGroupId(null)}
               >
                 Отмена
               </button>
               <button
                 type="button"
-                className="confirm-btn danger"
+                className="confirm-btn-danger"
                 onClick={handleConfirmDeleteGroup}
               >
                 <Trash2 size={16} />
