@@ -61,6 +61,8 @@ function splitBySentencePeriods(text: string): string[] {
     if (wordCount(leftPart) < 2 || wordCount(rightPart) < 2) continue;
     if (DANGLING_LEFT_END_RE.test(leftPart)) continue;
     if (!HAS_DEFECT_OR_VERB_RE.test(leftPart)) continue;
+    // Right-side orphan guard: don't split off a short bare noun list with no verb/defect/measurement ("РОЧ деформационный шов")
+    if (wordCount(rightPart) <= 4 && !HAS_DEFECT_OR_VERB_RE.test(rightPart)) continue;
     if (CONTINUATION_OR_SAFETY_TAIL_RE.test(rightPart)) continue;
     // Keep "Ширина колеи 1540 мм. Уровень +20 мм" if not already merged
     if (/\d+\s*мм$/i.test(leftPart) && PAIRED_SAME_SPOT_RIGHT_RE.test(rightPart)) continue;
@@ -112,6 +114,13 @@ function splitUnpunctuatedRunOn(text: string): string[] {
     if (!HAS_DEFECT_OR_VERB_RE.test(leftText)) continue;
 
     if (!RUNON_REMARK_HEAD_RE.test(rightText)) continue;
+    // Never split between an adjective/qualifier and "жёлоба" ("уширение контррельсового | жёлоба")
+    if (
+      /^ж[её]лоб/i.test(rightText) &&
+      /(?:ого|его|ой|ый|ий|уширени[а-яё]*|сужени[а-яё]*|ширин[а-яё]*)$/i.test(prevWord)
+    ) {
+      continue;
+    }
 
     // Score the left closure: measurement end (+3) or >= 4-word completed defect clause (+2)
     const endsWithMeasurement = /(?:мм|см|м|шт|п\.м\.|\d+)$/i.test(prevWord.replace(/[.,]+$/, ''));

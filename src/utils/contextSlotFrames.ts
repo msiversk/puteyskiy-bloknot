@@ -193,16 +193,18 @@ export function applyContextSlotFrames(input: string, applied: Set<string>): str
   }
 
   // 4. GROOVE_WIDTH_FROG:
-  // "[шире|ширина|уширение] контррельс* [жлоба|жалоб*|жёлоб*] в горле крестовины 46 [мм]"
+  // "[шире|ширина|уширение] [контррельс*|карельск*] [жлоба|жалоб*|жёлоб*] в горле крестовины 46 [мм]"
   out = safeApplyTransform(out, (s) =>
     s.replace(
-      /(^|[^а-яёa-z0-9])(шире|уширени[а-яё]*|ширин[а-яё]*)\s+(контррельс[а-яё]*)\s+(ж[её]?лоб[а-яё]*|жалоб[а-яё]*)(?=\s+(?:в\s+горл|в\s+хвост|крестовин|\d))/gi,
+      /(^|[^а-яёa-z0-9])(шире|уширени[а-яё]*|сужени[а-яё]*|ширин[а-яё]*)\s+(контррельс[а-яё]*|карельск[а-яё]*)\s+(ж[её]?лоб[а-яё]*|жалоб[а-яё]*)(?=\s+(?:в\s+горл|в\s+хвост|крестовин|\d))/gi,
       (_m, p1: string, w1: string) => {
         const head = /^шире$/i.test(w1)
           ? preserveCase(w1, 'ширина')
           : /^уширен/i.test(w1)
             ? preserveCase(w1, 'уширение')
-            : w1;
+            : /^сужен/i.test(w1)
+              ? preserveCase(w1, 'сужение')
+              : w1;
         applied.add('контррельсовый жёлоб');
         return `${p1}${head} контррельсового жёлоба`;
       }
@@ -267,7 +269,16 @@ export function applyContextSlotFrames(input: string, applied: Set<string>): str
   );
 
   // 6. INSULATED_JOINT_BRAND & JOINT_SMALL_MM_DEFECT
-  // "[затыки] КБС" -> "в изостыке КБС" & "(изостык*|КБС) [с НКД] 2 мм" -> "... накат 2 мм"
+  // "[затыки|за стыке] КБС [на КД|с НКД] 2 мм" -> "в изостыке КБС накат 2 мм"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яёa-z0-9])за\s+стык[еау]\s+(КБС|АПАТЭК|ЦНИИ)(?=$|[^а-яёa-z0-9])/gi,
+      (_m, p1: string, brand: string) => {
+        applied.add(`в изостыке ${brand}`);
+        return `${p1}в изостыке ${brand}`;
+      }
+    )
+  );
   out = safeApplyTransform(out, (s) =>
     s.replace(
       /(^|[^а-яёa-z0-9])([а-яё]{3,12})\s+(КБС|АПАТЭК|ЦНИИ)(?=$|[^а-яёa-z0-9])/g,
@@ -281,6 +292,15 @@ export function applyContextSlotFrames(input: string, applied: Set<string>): str
         if (!best) return match;
         applied.add(`${best.candidate} ${brand}`);
         return `${p1}${preserveCase(hole, best.candidate)} ${brand}`;
+      }
+    )
+  );
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яёa-z0-9])((?:КБС|АПАТЭК|ЦНИИ|изостык[а-яё]*)\s+)(?:на\s+кд|с\s+нкд|нкд)\s+(\d+(?:,\d+)?(?:\s*мм)?)(?=$|[^а-яёa-z0-9])/gi,
+      (_m, p1: string, left: string, num: string) => {
+        applied.add('накат');
+        return `${p1}${left}накат ${num}`;
       }
     )
   );
@@ -360,6 +380,141 @@ export function applyContextSlotFrames(input: string, applied: Set<string>): str
         return `${p1}${num} ${adjStem}ых бруса`;
       }
     )
+  );
+
+  // 10. LATIN_SWITCH_AND_PICKET_FRAMES (v4.0.1 real iOS offline keyboard Latin traps):
+  // 10a. "IKE 3 зв2" / "PK 3 куст..." / "PC 3 просадка..." -> "ПК3 ..."
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яёa-z0-9])(?:IKE|PK|PC|ПЭК)\s*([1-9]|10)(?=\s+(?:зв\d|звен|куст|просадк|выплеск|уширен|перекос|износ|накат|зазор|стык|шпал|брус|рельс))/gi,
+      (_m, p1: string, num: string) => {
+        applied.add(`ПК${num}`);
+        return `${p1}ПК${num}`;
+      }
+    )
+  );
+  // 10b. "шаг Streaker 148 мм" / "износ Streaker 5 мм" -> "шаг остряка 148 мм"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яёa-z0-9])((?:шаг|износ|острие|корень|понижени[а-яё]*|неприлегани[а-яё]*|отставани[а-яё]*|выкрашивани[а-яё]*|наплыв|накат)\s+(?:(?:левого|правого)\s+)?)(?:streaker|stricker|stryker|striker)(?=$|[^а-яёa-z0-9])/gi,
+      (_m, p1: string, left: string) => {
+        applied.add('остряка');
+        return `${p1}${left}остряка`;
+      }
+    )
+  );
+  // 10c. "мест Covey тягу" / "меж Covey тяги" -> "межостряковую тягу" / "межостряковой тяги"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яёa-z0-9])(?:мест|меж|миж)[а-яё]*\s+(?:covey|kovei|cove|covery)\s+тяг(у|и|а|е|ой)(?=$|[^а-яёa-z0-9])/gi,
+      (_m, p1: string, end: string) => {
+        const adjEnd =
+          end === 'у' ? 'ую' : end === 'а' ? 'ая' : 'ой';
+        applied.add(`межостряков${adjEnd} тяг${end}`);
+        return `${p1}межостряков${adjEnd} тяг${end}`;
+      }
+    )
+  );
+
+  // 11. REAL_FIELD_CONTEXT_TRAPS (v4.0.1 iOS offline dictation traps gated strictly by railway anchors):
+  // 11a. "прописано 4 шпалах" -> "провисы на 4 шпалах"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яё])(прописан[оа]?)\s+(?:на\s+)?(\d+)\s+(шпал[а-яё]*|брус[а-яё]*)(?=$|[^а-яё])/gi,
+      (_m, p1: string, w: string, num: string, elem: string) => {
+        applied.add('провисы на');
+        return `${p1}${preserveCase(w, 'провисы')} на ${num} ${elem}`;
+      }
+    )
+  );
+  // 11b. "жёлоба из аккорда настила" / "из аккорда настила" -> "резинокордового настила"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яё])(?:из\s+аккорда|резино\s*аккорд[а-яё]*)\s+(настил[а-яё]*)(?=$|[^а-яё])/gi,
+      (_m, p1: string, noun: string) => {
+        applied.add('резинокордового настила');
+        return `${p1}резинокордового ${noun}`;
+      }
+    )
+  );
+  // 11c. "устрани ли наливания головка" / "заливания головка" on culverts -> "устранить заиливание оголовка"
+  if (/(?:труб|водоотвод|лотк|пк\d|переезд|мост|кювет)/i.test(out)) {
+    out = safeApplyTransform(out, (s) =>
+      s
+        .replace(
+          /(^|[^а-яё])(устрани)\s+ли(?=\s+[а-яё])/gi,
+          (_m, p1: string, w: string) => {
+            applied.add('устранить');
+            return `${p1}${preserveCase(w, 'устранить')}`;
+          }
+        )
+        .replace(
+          /(^|[^а-яё])(?:за|на)ливани[ея]\s+головк[аиу](?=$|[^а-яё])/gi,
+          (_m, p1: string) => {
+            applied.add('заиливание оголовка');
+            return `${p1}заиливание оголовка`;
+          }
+        )
+    );
+  }
+  // 11d. "выруби(ть) ТКР" -> "вырубить ДКР"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яё])(выруби(?:ть)?)\s+ткр(?=$|[^а-яё])/gi,
+      (_m, p1: string, w: string) => {
+        applied.add('вырубить ДКР');
+        return `${p1}${preserveCase(w, 'вырубить')} ДКР`;
+      }
+    )
+  );
+  // 11e. "Выявлен ОТР код 30Г.1" -> "Выявлен ОДР код 30Г.1"
+  out = safeApplyTransform(out, (s) =>
+    s.replace(
+      /(^|[^а-яё])отр(?=\s+(?:код|дефект|\d{2}[а-яё]?\.?\d|рельс))/gi,
+      (_m, p1: string) => {
+        applied.add('ОДР');
+        return `${p1}ОДР`;
+      }
+    )
+  );
+  // 11f. "попы ша" -> "по ПШ", "уширение кои 1536" -> "уширение колеи 1536", "по стружке 3 мм" -> "по острожке 3 мм"
+  out = safeApplyTransform(out, (s) =>
+    s
+      .replace(
+        /(^|[^а-яё])(попы\s+ша?)(?=\s+(?:уширен|сужен|ширин|перекос|просадк|уровен|\d))/gi,
+        (_m, p1: string, w: string) => {
+          applied.add('по ПШ');
+          return `${p1}${preserveCase(w, 'по')} ПШ`;
+        }
+      )
+      .replace(
+        /(^|[^а-яё])((?:уширени[а-яё]*|сужени[а-яё]*|ширин[а-яё]*)\s+)ко[ий](?=\s+\d)/gi,
+        (_m, p1: string, left: string) => {
+          applied.add('колеи');
+          return `${p1}${left}колеи`;
+        }
+      )
+      .replace(
+        /(^|[^а-яё])по\s+стружк[еи](?=\s+(?:\d|мм|остряк|к\s+подушк))/gi,
+        (_m, p1: string) => {
+          applied.add('по острожке');
+          return `${p1}по острожке`;
+        }
+      )
+      .replace(
+        /(^|[^а-яё])(боков(?:ой|ого))\s+(в\s+острие)(?=\s+(?:левого|правого|рамного|остряк))/gi,
+        (_m, p1: string, adj: string, loc: string) => {
+          applied.add('боковой износ');
+          return `${p1}${adj} износ ${loc}`;
+        }
+      )
+      .replace(
+        /(^|[^а-яё])(пример)\s+(по\s+(?:боковому|прямому|шаблону|пшв?|цуп))/gi,
+        (_m, p1: string, w: string, tail: string) => {
+          applied.add('промер');
+          return `${p1}${preserveCase(w, 'промер')} ${tail}`;
+        }
+      )
   );
 
   return out;

@@ -810,4 +810,111 @@ describe('inspectionParser', () => {
     expect(gKm[0].remarks[0].text).toContain('ПК3 —');
     expect(gKm[0].remarks[1].text).toContain('ПК5 —');
   });
+
+  it('v4.0.1 real 33-item iPhone act: Latin IKE/Covey/Streaker, KБС на КД, ОТР->ОДР, карельского, аккорда, переезд, труба ПК9 & no-№ СП switches', () => {
+    // 1. 220 км ПК8: электро тягового + за стыке КБС на КД 2 мм + два монорегулятора
+    const s1 = parseDictationToSegments(
+      '220 км ПК8 Обрыв рельсового стыкового приварного электро тягового соединителя за стыке КБС на КД 2 мм. Заменить торцевую прокладку и 4 тарельчатые шайбы там же. На скреплении АРС-4 заменить два монорегулятора',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const g1 = appendSegmentsToGroups([], s1).groups;
+    expect(g1[0].objectName).toBe('220 км ПК8');
+    const g1Text = g1[0].remarks.map((r) => r.text).join(' | ');
+    expect(g1Text).toContain('электротягового соединителя');
+    expect(g1Text).toContain('В изостыке КБС накат 2 мм');
+    expect(g1Text).toContain('заменить 2 монорегулятора');
+
+    // 2. 105 км: IKE 3 зв2, 5 шпалы -> шпал, прописано 4 шпалах, балластный призма, с смятия, ОТР->ОДР + ПУ-2а ДУ-46, попы ша уширение кои 1536
+    const s2 = parseDictationToSegments(
+      '105 км IKE 3 зв2 куст из 5 негодных деревянных шпалы и нарушение эпюры шпал. В стыке рамного рельса выплеск балласта прописано 4 шпалах. Пополнить плечо балластный призма. По левой нити с смятия головки рельса и седловина в стыке. Выявлен ОТР код 30Г.1 записать в два а до 46. Попы ша уширение кои 1536 перекос 14 мм просадка 18 мм перешить колею и выправить путь',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const g2 = appendSegmentsToGroups([], s2).groups;
+    const g2Text = g2.flatMap((g) => g.remarks.map((r) => r.text)).join(' | ');
+    expect(g2[0].objectName).toContain('ПК3');
+    expect(g2[0].objectName).toContain('зв2');
+    expect(g2Text).toContain('5 негодных деревянных шпал');
+    expect(g2Text).toContain('провисы на 4 шпалах');
+    expect(g2Text).toContain('плечо балластной призмы');
+    expect(g2Text.toLowerCase()).toContain('по левой нити смятие головки рельса');
+    expect(g2Text).toContain('Выявлен ОДР код 30Г.1 записать в ПУ-2а, ДУ-46');
+    expect(detectRemarkSeverity('Выявлен ОДР код 30Г.1 записать в ПУ-2а, ДУ-46')).toBe('restriction');
+    expect(g2Text.toLowerCase()).toContain('по пш уширение колеи 1536 мм');
+
+    // 3. Мост 118 км -> Переезд -> Труба ПК9 (clean object splits + шкафной, подферменную площадку + РОЧ intact, резинокордового настила, заиливание оголовка, вырубить ДКР)
+    const s3 = parseDictationToSegments(
+      'Мост 118 км Устоя опоры 2 трещина шкаф ной стенки. Очистить подферменная площадка. РОЧ деформационный шов. На переезде очистить жёлоба из аккорда настила заменить отбойные брусья проверить УЗП. На трубе ПК9 устрани ли наливания головка и выруби ТКР',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const g3 = appendSegmentsToGroups([], s3).groups;
+    const bridge = g3.find((g) => g.objectName === 'Мост 118 км');
+    const crossing = g3.find((g) => g.objectName === 'Переезд');
+    const culvert = g3.find((g) => g.objectName === 'Труба ПК9');
+    expect(bridge).toBeTruthy();
+    expect(crossing).toBeTruthy();
+    expect(culvert).toBeTruthy();
+    const bridgeText = bridge!.remarks.map((r) => r.text).join(' | ');
+    expect(bridgeText).toContain('Устой опоры 2 трещина шкафной стенки');
+    expect(bridgeText).toContain('Очистить подферменную площадку');
+    // "РОЧ деформационный шов" must NOT become an orphan standalone remark
+    expect(bridge!.remarks.some((r) => r.text.trim() === 'РОЧ деформационный шов')).toBe(false);
+    expect(crossing!.remarks[0].text.toLowerCase()).toContain('резинокордового настила');
+    expect(culvert!.remarks[0].text).toContain('Устранить заиливание оголовка и вырубить ДКР');
+
+    // 4. Turnout switches WITHOUT "№" & trailing "на стрелки 6" / "стрелочный перевод 3" + Latin Covey & Streaker + карельского + 2,5 мм или метра + под подбивка
+    let groups = appendSegmentsToGroups(
+      [],
+      parseDictationToSegments(
+        'Стрелочный перевод №14 Боковой в острие правого рамного рельса 7 мм на стрелки 6',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+    groups = appendSegmentsToGroups(
+      groups,
+      parseDictationToSegments(
+        'Неприлегание левого остряка по стружке 3 мм. 3 мм к подушкам башмаков стрелочный перевод 12 ослабленный болты в корневом креплении',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+    groups = appendSegmentsToGroups(
+      groups,
+      parseDictationToSegments(
+        'Стрелочный перевод №8 Проверить лапки удержки и мест Covey тягу. Подтянуть рабочую тягу стрелочный перевод 3',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+    groups = appendSegmentsToGroups(
+      groups,
+      parseDictationToSegments(
+        'Пример по боковому направлению 1472 мм критическое расстояние. Понижение правого остряка против рамного рельса 2,5 мм или метра сечение 50 шаг Streaker 148 мм. Уширения карельского жёлоба в горле крестовины 46 мм. На переводной кривой стрелки 18 сбитый ординаты. В закрестовинной кривой рихтовка под подбивка требуется',
+        DEFAULT_RAILWAY_RULES,
+        true
+      )
+    ).groups;
+
+    const sp14 = groups.find((g) => g.objectName === 'Стрелочный перевод №14');
+    const sp6 = groups.find((g) => g.objectName === 'Стрелочный перевод №6');
+    const sp12 = groups.find((g) => g.objectName === 'Стрелочный перевод №12');
+    const sp8 = groups.find((g) => g.objectName === 'Стрелочный перевод №8');
+    const sp3 = groups.find((g) => g.objectName === 'Стрелочный перевод №3');
+    expect(sp14?.remarks[0].text).toBe('Боковой износ в острие правого рамного рельса 7 мм');
+    expect(sp6?.remarks[0].text).toBe('Неприлегание левого остряка по острожке 3 мм к подушкам башмаков');
+    expect(sp12?.remarks[0].text).toBe('Ослаблены болты в корневом креплении');
+    expect(sp8?.remarks[0].text).toContain('межостряковую тягу');
+    expect(sp8?.remarks.map((r) => r.text).join(' ')).not.toContain('стрелочный перевод 3');
+    expect(sp3).toBeTruthy();
+    const sp3Text = sp3!.remarks.map((r) => r.text).join(' | ');
+    expect(sp3Text).toContain('Промер по боковому направлению 1472 мм');
+    expect(sp3Text).toContain('2,5 мм в сечении 50 мм');
+    expect(sp3Text).toContain('Шаг остряка 148 мм');
+    expect(sp3Text).toContain('Уширение контррельсового жёлоба в горле крестовины 46 мм');
+    expect(sp3Text).toContain('сбиты ординаты');
+    expect(sp3Text).toContain('рихтовка и подбивка требуется');
+  });
 });

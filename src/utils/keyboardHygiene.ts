@@ -362,9 +362,15 @@ export function cleanKeyboardPausePeriods(input: string, applied: Set<string>): 
     }
     // Case C: chained measurements ("Ширина колеи 1540 мм. Уровень +20 мм" / "Уровень 18 мм. Правый")
     else if (/(?:мм|см|м|шт|п\.м\.|\d|левый|правый|левой|правой)$/i.test(leftClause)) {
-      if (MEASUREMENT_NEXT_SPACE_RE.test(nextWord)) {
+      if (
+        MEASUREMENT_NEXT_SPACE_RE.test(nextWord) &&
+        !/^(?:На\s+переводн|В\s+закрестовинн|В\s+стык|В\s+корн|В\s+острие|За\s+хвост)/i.test(nextRest)
+      ) {
         replacementSep = ' ';
-      } else if (MEASUREMENT_NEXT_COMMA_RE.test(nextWord)) {
+      } else if (
+        MEASUREMENT_NEXT_COMMA_RE.test(nextWord) &&
+        !/^(?:уширени|сужени|ширин)[а-яё]*\s+контррельсов/i.test(nextRest)
+      ) {
         replacementSep = ', ';
       }
     }

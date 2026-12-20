@@ -443,7 +443,7 @@ function formatObjectName(raw: string): string {
   if (!name) return '';
 
   name = name.replace(
-    /^(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу]|сп)\s*(?:№|номер)?\s*(\d+[а-яёa-z]?(?:[-\/]\d+)?)(.*)$/i,
+    /^(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеиу]|сп)\s*(?:№|номер)?\s*(\d+[а-яёa-z]?(?:[-\/]\d+)?)(.*)$/i,
     (_, num: string, rest: string) => `Стрелочный перевод №${num}${rest}`
   );
 
@@ -656,7 +656,7 @@ function extractLeadingObject(text: string): ExtractedObject {
   const issoHeadPattern =
     '(?:(?:пешеходн(?:ый|ом|ого|ому|ую)|железобетонн(?:ый|ом|ого|ая|ой|ую)|металлическ(?:ий|ом|ого|ая|ой|ую)|железнодорожн(?:ый|ом|ого|ая|ой|ую)|ж\\.?\\s*д\\.?|автодорожн(?:ый|ом|ого)|мал(?:ый|ом|ого)|больш(?:ой|ом|ого)|средн(?:ий|ем|его)|гофрированн(?:ая|ой|ую)|водопропускн(?:ая|ой|ую)|водоотводн(?:ый|ом|ого)|подпорн(?:ая|ой|ую)|охраняем(?:ый|ом|ого)|неохраняем(?:ый|ом|ого)|регулируем(?:ый|ом|ого)|нерегулируем(?:ый|ом|ого))\\s+){0,2}(?:мост[ауе]?|путепровод[ауе]?|тоннел[ьеяю]|труб[аеу]|стен(?:к[аеу]|а|е|у)|переезд[ауе]?|переход[ауе]?|эстакад[аеу]|галере[еяю]|виадук[ауе]?|лоток|лотк[аеу]|кювет[ауе]?)';
   const issoCoordPattern =
-    '(?:(?:на\\s+)?\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?(?:\\s*\\+\\s*\\d+)?)?(?:\\s+через\\s+(?:(?:реку|р\\.|ручей|овраг|канал|дорогу|автодорогу|трассу|шоссе|улицу|путь|пути)\\s+[а-яёa-z0-9-]+|[а-яёa-z0-9-]+))?|(?:на\\s+)?№\\s*\\d+|через\\s+(?:(?:реку|р\\.|ручей|овраг|канал|дорогу|автодорогу|трассу|шоссе|улицу|путь|пути)\\s+[а-яёa-z0-9-]+|[а-яёa-z0-9-]+))';
+    '(?:(?:на\\s+)?\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?(?:\\s*\\+\\s*\\d+)?)?(?:\\s+через\\s+(?:(?:реку|р\\.|ручей|овраг|канал|дорогу|автодорогу|трассу|шоссе|улицу|путь|пути)\\s+[а-яёa-z0-9-]+|[а-яёa-z0-9-]+))?|(?:на\\s+)?ПК\\d+(?:-\\d+)?|(?:на\\s+)?№\\s*\\d+|через\\s+(?:(?:реку|р\\.|ручей|овраг|канал|дорогу|автодорогу|трассу|шоссе|улицу|путь|пути)\\s+[а-яёa-z0-9-]+|[а-яёa-z0-9-]+))';
   const issoRe = new RegExp(
     `^(?:(?:на|по|в)\\s+)?(${issoHeadPattern}\\s+${issoCoordPattern})(?:[\\s.,:;—-]+(.*))?$`,
     'i'
@@ -725,9 +725,27 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
+  // Pattern 1C: Bare railway crossing at start ("На переезде очистить желоба..." -> object "Переезд")
+  const bareCrossingRe =
+    /^(?:(?:на|по)\s+)?((?:(?:охраняем|неохраняем|регулируем|нерегулируем|железнодорожн)[а-яё]*\s+)?переезд[аеу]?)(?:[\s.,:;—-]+(.+))$/i;
+  const mBareCross = trimmed.match(bareCrossingRe);
+  if (mBareCross && !/^(?:закрыт|открыт|исправен|оборудован|находится|расположен)/i.test(mBareCross[2].trim())) {
+    const cleanCross = mBareCross[1]
+      .replace(/^охраняем[а-яё]*\s+переезд[аеу]?/i, 'Охраняемый переезд')
+      .replace(/^неохраняем[а-яё]*\s+переезд[аеу]?/i, 'Неохраняемый переезд')
+      .replace(/^железнодорожн[а-яё]*\s+переезд[аеу]?/i, 'Железнодорожный переезд')
+      .replace(/^переезд[аеу]?$/i, 'Переезд');
+    return {
+      objectName: formatObjectName(cleanCross),
+      objectType: 'crossing',
+      isSection: false,
+      remarkText: polishRemarkText(mBareCross[2]),
+    };
+  }
+
   // Pattern 2A: Composite address "На 142 км ПК3 стрелка 4 ..." / "На 142 км ПК3 4-я стрелка ..." -> switch with coords preserved!
   const coordPlusTurnoutRe =
-    /^(?:на\s+)?(\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?)\s*,?\s*(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:[-\/]\d+)?|\d+[а-яёa-z]?(?:[-\/]\d+)?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу]))(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:на\s+)?(\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?)\s*,?\s*(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеиу]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:[-\/]\d+)?|\d+[а-яёa-z]?(?:[-\/]\d+)?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеиу]))(?:[\s.,:;—-]+(.*))?$/i;
   const mCoordTurnout = trimmed.match(coordPlusTurnoutRe);
   if (mCoordTurnout) {
     const swName = formatObjectName(mCoordTurnout[2]);
@@ -740,9 +758,9 @@ function extractLeadingObject(text: string): ExtractedObject {
     };
   }
 
-  // Pattern 2B: Turnout / turnout range (supports "Стрелка 4", "СП 1/3", "4-я стрелка", "на 4-й стрелке")
+  // Pattern 2B: Turnout / turnout range (supports "Стрелка 4", "СП 1/3", "4-я стрелка", "на 4-й стрелке", iOS "на стрелки 6")
   const turnoutRe =
-    /^(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:[-\/]\d+)?(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?|\d+[а-яёa-z]?(?:[-\/]\d+)?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеу])(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?)(?:[\s.,:;—-]+(.*))?$/i;
+    /^(?:(?:на|по)\s+)?((?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеиу]|сп)\s*(?:№|номер)?\s*\d+[а-яёa-z]?(?:[-\/]\d+)?(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?|\d+[а-яёa-z]?(?:[-\/]\d+)?(?:-(?:я|ая|й|ой|ей|ю|ую|м|ом|ем|му))?\s+(?:стрелочн[а-яё]{2,3}\s+перевод[а-яё]{0,2}|стрелк[аеиу])(?:\s*,?\s*(?:звен[оа]|зв\.?)\s*\d+)?)(?:[\s.,:;—-]+(.*))?$/i;
   const mTurnout = trimmed.match(turnoutRe);
   if (mTurnout) {
     return {
@@ -947,30 +965,39 @@ export function parseDictationToSegments(
     '\n$1'
   );
 
-  // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb/noun or leading km coordinate, AND NOT trailing empty
+  // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb/noun or leading km coordinate
+  // Supports iOS "на стрелки 6", "на трубе ПК9", "на переезде", and trailing switch after measurement ("7 мм на стрелки 6")
   marked = marked.replace(
     new RegExp(
-      `([,\\s]+)((?:на|по|в)\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[еу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелк[еу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|\\d+[а-яёa-z]?(?:[-\\/]\\d+)?(?:-(?:й|ой|ей|м|ом|ем))?\\s+(?:стрелк[ае]|стрелочном\\s+переводе)|пути\\s*(?:№|номер)\\s*\\d+|\\d+(?:-?(?:му|ему|м|ом|ем))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пути|\\d+(?:-?(?:му|ему|м|ом|ем))?\\s+тупик[еу]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?\\s+(?:мост[ауе]?|переезд[ауе]?|труб[аеу]|путепровод[ауе]?|тоннел[ьеяю])|(?:труб[еу]|тоннел[ею])\\s+(?:№\\s*\\d+|\\d+\\s*км)))(?!\\s*(?:$|[.!?]))`,
+      `([,\\s]+)((?:на|по|в)\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[еу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелк[еиу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|\\d+[а-яёa-z]?(?:[-\\/]\\d+)?(?:-(?:й|ой|ей|м|ом|ем))?\\s+(?:стрелк[аеи]|стрелочном\\s+переводе)|пути\\s*(?:№|номер)\\s*\\d+|\\d+(?:-?(?:му|ему|м|ом|ем))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пути|\\d+(?:-?(?:му|ему|м|ом|ем))?\\s+тупик[еу]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?\\s+(?:мост[ауе]?|переезд[ауе]?|труб[аеу]|путепровод[ауе]?|тоннел[ьеяю])|(?:труб[еу]|тоннел[ею])\\s+(?:№\\s*\\d+|\\d+\\s*км(?:\\s*ПК\\d+)?|ПК\\d+)|переезд[е](?=\\s+[а-яё])))`,
       'gi'
     ),
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 45), offset).trim();
+      const rightContext = full.slice(offset + match.length).trim();
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
         return match;
+      }
+      // If trailing at end of utterance (no right text), only split if it's a turnout switch preceded by a completed measurement ("7 мм на стрелки 6")
+      if (!rightContext || /^[.!?]+$/.test(rightContext)) {
+        if (!/(?:стрелк|перевод)/i.test(phrase) || !/(?:мм|см|м|\d+)$/i.test(leftContext)) {
+          return match;
+        }
       }
       return `\n${phrase}`;
     }
   );
 
-  // 3c-2. v4.0: Unambiguous nominative object switches mid-stream even WITHOUT comma/period from keyboard dictation
-  // ("...к подушкам башмаков стрелочный перевод №12 ...", "...выплеск 3 шпалы стрелка 12 ...", "...переезд 145 км ...", "...рихтовка и подбивка 220 км ПК8 ...")
+  // 3c-2. v4.0.1: Unambiguous nominative object switches mid-stream (and trailing nominative "стрелочный перевод 3"!) even WITHOUT "№" or comma
+  // ("...к подушкам башмаков стрелочный перевод 12 ...", "...подтянуть рабочую тягу стрелочный перевод 3", "...выплеск 3 шпалы стрелка 12 ...", "...рихтовка и подбивка 220 км ПК8 ...")
   marked = marked.replace(
     new RegExp(
-      `([,\\s]+)((?:стрелочный\\s+перевод\\s+№\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|СП\\s*№\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелка\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|тупик\\s*(?:№\\s*)?\\d+|(?:мост|путепровод|тоннель|труба|переезд)\\s+(?:на\\s+)?\\d+\\s*км(?:\\s+ПК\\d+)?|\\d+(?:-?(?:й|ый|ой))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)путь|\\d+\\s*км\\s+ПК\\d+(?:-\\d+)?))(?=\\s+[а-яёa-z0-9])`,
+      `([,\\s]+)((?:стрелочный\\s+перевод\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|СП\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелка\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|тупик\\s*(?:№\\s*)?\\d+|(?:мост|путепровод|тоннель|труба|переезд)\\s+(?:на\\s+)?(?:\\d+\\s*км(?:\\s+ПК\\d+)?|ПК\\d+)|\\d+(?:-?(?:й|ый|ой))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)путь|\\d+\\s*км\\s+ПК\\d+(?:-\\d+)?))(?=$|[.!?]|\\s+[а-яёa-z0-9])`,
       'gi'
     ),
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 55), offset).trim();
+      const rightContext = full.slice(offset + match.length).trim();
       if (!leftContext) return match;
       // Never split if preceded by a preposition or object-modifying phrase ("на стрелочный перевод", "переводной кривой СП №18")
       if (/(?:^|[\s,])(?:в|во|на|по|к|от|до|за|у|о|при|перед|через|для|осмотр[а-яё]*|проверк[а-яё]*|участк[а-яё]*|и|или)$/i.test(leftContext)) {
@@ -981,6 +1008,12 @@ export function parseDictationToSegments(
       }
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
         return match;
+      }
+      // If trailing at the very end of a chunk, only split unambiguous nominative "стрелочный перевод N" / "стрелка N" / "СП №N"
+      if (!rightContext || /^[.!?]+$/.test(rightContext)) {
+        if (!/^(?:стрелочный\s+перевод|стрелка|СП)/i.test(phrase)) {
+          return match;
+        }
       }
       // For "\d+ км ПК\d+", NEVER detach it from a preceding track/haul/bridge/crossing object header!
       if (/^\d+\s*км/i.test(phrase)) {
