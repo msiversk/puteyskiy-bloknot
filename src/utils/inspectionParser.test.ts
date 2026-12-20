@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RAILWAY_RULES } from '../data/railwayDictionary';
-import { PAUSE_BOUNDARY_MARKER } from './liveSpeech';
 import {
   appendSegmentsToGroups,
   cleanWhisperHallucinations,
@@ -10,6 +9,7 @@ import {
   formatObjectBreakdownLine,
   parseDictationToSegments,
   parseDocumentBodyToGroups,
+  PAUSE_BOUNDARY_MARKER,
 } from './inspectionParser';
 
 describe('inspectionParser', () => {

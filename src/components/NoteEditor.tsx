@@ -2,22 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   AlertTriangle,
+  Check,
   ChevronLeft,
   Delete,
   FolderPlus,
   Highlighter,
-  Keyboard,
   Mic,
   MoreVertical,
   Pin,
   Plus,
   Share2,
-  Square,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
-import { DEFAULT_RAILWAY_RULES } from '../data/railwayDictionary';
 import {
   FontSizeMode,
   formatDefaultDateTitle,
@@ -28,7 +26,7 @@ import {
   NoteItem,
   updateRemarkWithGrace,
 } from '../storage/db';
-import { formatDuration, playRecordBeep, prepareBeepAudio } from '../utils/audio';
+import { playRecordBeep, prepareBeepAudio } from '../utils/audio';
 import { sharePlainTextSnippet } from '../utils/exportNote';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -39,8 +37,7 @@ import {
   formatTimeHM,
   inferObjectType,
 } from '../utils/inspectionParser';
-import { LiveSpeechSession, startLiveSpeech } from '../utils/liveSpeech';
-import { applyRailwayCorrection } from '../utils/railwayCorrector';
+import { deleteWordAtCursor } from '../utils/textCursor';
 import { useScreenWakeLock } from '../utils/wakeLock';
 
 export interface UndoSnapshot {
@@ -171,9 +168,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 }) => {
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const editorScrollRef = useRef<HTMLDivElement | null>(null);
-  const speechSessionRef = useRef<LiveSpeechSession | null>(null);
+  const dictationInputRef = useRef<HTMLTextAreaElement | null>(null);
   const dictationSessionIdRef = useRef<string | null>(null);
-  const timerRef = useRef<number | null>(null);
   const remarkInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const groupInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
@@ -184,17 +180,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const deleteHoldIntervalRef = useRef<number | null>(null);
   const deleteUndoTimerRef = useRef<number | null>(null);
   const hadLiveCommitsRef = useRef(false);
+  const activeCursorRef = useRef<number>(0);
 
-  const [isRecording, setIsRecording] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
   const [awaitingNewObject, setAwaitingNewObject] = useState(false);
-  const [liveStatus, setLiveStatus] = useState<'listening' | 'saved'>('listening');
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [liveConfirmed, setLiveConfirmed] = useState('');
-  const [liveInterim, setLiveInterim] = useState('');
+  const [dictationDraft, setDictationDraft] = useState('');
+  const [dictationUndoStack, setDictationUndoStack] = useState<
+    Array<{ text: string; cursor: number }>
+  >([]);
   const [confirmCancel, setConfirmCancel] = useState(false);
-
-  const [keyboardModalOpen, setKeyboardModalOpen] = useState(false);
-  const [keyboardDraft, setKeyboardDraft] = useState('');
 
   // Inline editing & long-press action bar state
   const [editingRemarkId, setEditingRemarkId] = useState<string | null>(null);
@@ -208,17 +202,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   } | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
 
-  // Fresh refs for async live-speech callbacks (auto-commit on pause, 2-min auto-stop)
+  // Fresh refs for cleanup & hold-to-delete callbacks
+  const isDictatingRef = useRef(isDictating);
+  isDictatingRef.current = isDictating;
+  const dictationDraftRef = useRef(dictationDraft);
+  dictationDraftRef.current = dictationDraft;
   const awaitingNewObjectRef = useRef(awaitingNewObject);
   awaitingNewObjectRef.current = awaitingNewObject;
   const onDictationFinishedRef = useRef(onDictationFinished);
   onDictationFinishedRef.current = onDictationFinished;
-  const soundVolumeRef = useRef(soundVolume);
-  soundVolumeRef.current = soundVolume;
   const vibrationEnabledRef = useRef(vibrationEnabled);
   vibrationEnabledRef.current = vibrationEnabled;
-  const onNotifyRef = useRef(onNotify);
-  onNotifyRef.current = onNotify;
 
   const dismissAllEditing = () => {
     if (document.activeElement instanceof HTMLElement) {
@@ -239,8 +233,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const handleEditorTouchStart = (e: React.TouchEvent) => {
     if (
-      isRecording ||
-      keyboardModalOpen ||
+      isDictating ||
       overflowOpen ||
       confirmDeleteGroupId ||
       (typeof window !== 'undefined' && window.innerWidth >= 860) ||
@@ -269,7 +262,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const handleEditorTouchMove = (e: React.TouchEvent) => {
     const start = backSwipeStartRef.current;
-    if (!start || isRecording || !e.touches || e.touches.length !== 1) return;
+    if (!start || isDictating || !e.touches || e.touches.length !== 1) return;
     const t = e.touches[0];
     const dx = t.clientX - start.x;
     const dy = Math.abs(t.clientY - start.y);
@@ -309,7 +302,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   // Keep screen awake during dictation OR throughout the whole visible inspection
-  useScreenWakeLock(isRecording || (keepScreenAwake === 'editor' && isEditorVisible));
+  useScreenWakeLock(isDictating || (keepScreenAwake === 'editor' && isEditorVisible));
 
   useEffect(() => {
     if (autoFocusTitle && !note.title && titleInputRef.current) {
@@ -327,18 +320,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setOverflowOpen(false);
     setConfirmCancel(false);
     setAwaitingNewObject(false);
-    setIsRecording(false);
-    setLiveStatus('listening');
-    setElapsedSec(0);
-    setLiveConfirmed('');
-    setLiveInterim('');
+    setIsDictating(false);
+    setDictationDraft('');
+    setDictationUndoStack([]);
     hadLiveCommitsRef.current = false;
     dictationSessionIdRef.current = null;
     return () => {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
       if (cancelConfirmTimerRef.current) {
         window.clearTimeout(cancelConfirmTimerRef.current);
         cancelConfirmTimerRef.current = null;
@@ -355,38 +342,28 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         window.clearTimeout(deleteUndoTimerRef.current);
         deleteUndoTimerRef.current = null;
       }
-      if (speechSessionRef.current) {
-        const leftover = speechSessionRef.current.stop();
-        speechSessionRef.current = null;
-        if (leftover.trim()) {
-          onDictationFinishedRef.current(leftover, {
-            forceNewObject: awaitingNewObjectRef.current || undefined,
-            silent: true,
-            sessionId: dictationSessionIdRef.current ?? undefined,
-          });
-        }
+      if (isDictatingRef.current && dictationDraftRef.current.trim()) {
+        onDictationFinishedRef.current(dictationDraftRef.current, {
+          forceNewObject: awaitingNewObjectRef.current || undefined,
+          silent: true,
+          sessionId: dictationSessionIdRef.current ?? undefined,
+        });
       }
     };
   }, [note.id]);
 
-  // Keep the live big-letter dictation box scrolled into view while dictating
+  // Keep the offline dictation box scrolled into view while dictating
   useEffect(() => {
-    if (!isRecording) return;
+    if (!isDictating) return;
     const el = editorScrollRef.current;
     if (!el) return;
     requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
-  }, [isRecording, liveConfirmed, liveInterim, note.groups.length]);
+  }, [isDictating, dictationDraft, note.groups.length]);
 
   const summary = useMemo(() => computeNoteSummary(note.groups), [note.groups]);
   const breakdownLine = useMemo(() => formatObjectBreakdownLine(summary), [summary]);
-
-  // Real-time corrected display inside the big live dictation box (raw buffer stays untouched for clean ⌫ Слово)
-  const liveConfirmedDisplay = useMemo(() => {
-    if (!liveConfirmed.trim()) return '';
-    return applyRailwayCorrection(liveConfirmed, DEFAULT_RAILWAY_RULES).text;
-  }, [liveConfirmed]);
 
   const numberedGroups = useMemo(() => {
     let counter = 0;
@@ -399,17 +376,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }));
   }, [note.groups]);
 
-  // During active dictation: show ONLY the 2 most recent objects clearly + big live text box
+  // During active dictation: show ONLY the 2 most recent objects clearly + offline dictation box
   const visibleGroups = useMemo(() => {
-    if (!isRecording) return numberedGroups;
+    if (!isDictating) return numberedGroups;
     if (numberedGroups.length <= 2) return numberedGroups;
     return numberedGroups.slice(-2);
-  }, [isRecording, numberedGroups]);
+  }, [isDictating, numberedGroups]);
 
   // ---------- LONG-PRESS ACTION MENU (480ms, NO iOS LOUPE!) ----------
 
   const startLongPress = (e: React.PointerEvent, onTrigger: () => void) => {
-    if (isRecording) return;
+    if (isDictating) return;
     longPressFiredRef.current = false;
     longPressStartPos.current = { x: e.clientX, y: e.clientY };
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
@@ -721,7 +698,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
-  // ---------- LIVE STREAMING DICTATION (INSTANT WORD-BY-WORD!) ----------
+  // ---------- 100% OFFLINE DICTATION OVER NATIVE KEYBOARD ----------
 
   const stopDeleteHold = () => {
     if (deleteHoldTimeoutRef.current) {
@@ -735,10 +712,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const clearTimers = () => {
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
     if (cancelConfirmTimerRef.current) {
       window.clearTimeout(cancelConfirmTimerRef.current);
       cancelConfirmTimerRef.current = null;
@@ -746,185 +719,95 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     stopDeleteHold();
   };
 
-  const handleStartDictation = () => {
-    if (speechSessionRef.current || isRecording) return;
-    clearTimers();
-    prepareBeepAudio();
-
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
+  const focusDictationInput = (cursorPos?: number) => {
+    const el = dictationInputRef.current;
+    if (!el) return;
+    el.focus();
+    if (typeof cursorPos === 'number') {
+      const clamped = Math.max(0, Math.min(el.value.length, cursorPos));
+      el.setSelectionRange(clamped, clamped);
     }
-    setEditingRemarkId(null);
-    setEditingGroupId(null);
-    setActionRemarkId(null);
-    setActionGroupId(null);
-    setOverflowOpen(false);
-    setConfirmCancel(false);
-    setAwaitingNewObject(false);
-    setLiveStatus('listening');
-    hadLiveCommitsRef.current = false;
-    dictationSessionIdRef.current = generateId();
-    setLiveConfirmed('');
-    setLiveInterim('');
-
-    const session = startLiveSpeech({
-      onLiveText: (confirmed, interim) => {
-        setLiveConfirmed(confirmed);
-        setLiveInterim(interim);
-        if (confirmed || interim) {
-          setLiveStatus('listening');
-        }
-      },
-      onAutoCommit: (chunk) => {
-        if (!chunk.trim()) return;
-        triggerHaptic(18, vibrationEnabledRef.current);
-        hadLiveCommitsRef.current = true;
-        const forceObj = awaitingNewObjectRef.current;
-        setAwaitingNewObject(false);
-        setLiveStatus('saved');
-        onDictationFinishedRef.current(chunk, {
-          forceNewObject: forceObj || undefined,
-          silent: true,
-          sessionId: dictationSessionIdRef.current ?? undefined,
-        });
-      },
-      onAutoStop: (remainingText) => {
-        clearTimers();
-        speechSessionRef.current = null;
-        const forceObj = awaitingNewObjectRef.current;
-        const sid = dictationSessionIdRef.current ?? undefined;
-        dictationSessionIdRef.current = null;
-        hadLiveCommitsRef.current = false;
-        setIsRecording(false);
-        setAwaitingNewObject(false);
-        setLiveStatus('listening');
-        setConfirmCancel(false);
-        setLiveConfirmed('');
-        setLiveInterim('');
-
-        playRecordBeep('autostop', soundVolumeRef.current, vibrationEnabledRef.current);
-
-        if (remainingText.trim()) {
-          onDictationFinishedRef.current(remainingText, {
-            forceNewObject: forceObj || undefined,
-            silent: true,
-            sessionId: sid,
-          });
-        }
-        onNotifyRef.current('Диктовка остановлена после 2 мин тишины');
-      },
-      onError: (code, message, remainingText) => {
-        clearTimers();
-        speechSessionRef.current = null;
-        const forceObj = awaitingNewObjectRef.current;
-        const sid = dictationSessionIdRef.current ?? undefined;
-        dictationSessionIdRef.current = null;
-        hadLiveCommitsRef.current = false;
-        setIsRecording(false);
-        setAwaitingNewObject(false);
-        setConfirmCancel(false);
-        setLiveStatus('listening');
-        setLiveConfirmed('');
-        setLiveInterim('');
-
-        const leftover = (remainingText ?? '').trim();
-        if (leftover) {
-          onDictationFinishedRef.current(leftover, {
-            forceNewObject: forceObj || undefined,
-            silent: true,
-            sessionId: sid,
-          });
-        }
-
-        if (
-          code === 'network' ||
-          code === 'not-supported' ||
-          code === 'audio-capture' ||
-          code === 'language-not-supported'
-        ) {
-          setKeyboardDraft('');
-          setKeyboardModalOpen(true);
-        }
-        onNotifyRef.current(message);
-      },
-      onStoppedUnexpectedly: (remainingText) => {
-        clearTimers();
-        speechSessionRef.current = null;
-        const forceObj = awaitingNewObjectRef.current;
-        const sid = dictationSessionIdRef.current ?? undefined;
-        dictationSessionIdRef.current = null;
-        hadLiveCommitsRef.current = false;
-        setIsRecording(false);
-        setAwaitingNewObject(false);
-        setConfirmCancel(false);
-        setLiveStatus('listening');
-        setLiveConfirmed('');
-        setLiveInterim('');
-        if ((remainingText ?? '').trim()) {
-          onDictationFinishedRef.current(remainingText!, {
-            forceNewObject: forceObj || undefined,
-            silent: true,
-            sessionId: sid,
-          });
-        }
-        onNotifyRef.current('Микрофон остановлен системой — надиктованное сохранено');
-      },
-    });
-
-    if (!session) {
-      dictationSessionIdRef.current = null;
-      return;
-    }
-
-    playRecordBeep('start', soundVolume, vibrationEnabled);
-    speechSessionRef.current = session;
-    setIsRecording(true);
-    setElapsedSec(0);
-    timerRef.current = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
   };
 
-  const handleLiveCommitRemark = () => {
-    const session = speechSessionRef.current;
-    if (!session) return;
-    const chunk = session.cutSegment();
-    if (!chunk.trim()) {
+  const handleStartDictation = () => {
+    if (isDictating) return;
+    clearTimers();
+    prepareBeepAudio();
+    playRecordBeep('start', soundVolume, vibrationEnabled);
+
+    dictationSessionIdRef.current = generateId();
+    hadLiveCommitsRef.current = false;
+    activeCursorRef.current = 0;
+
+    flushSync(() => {
+      setEditingRemarkId(null);
+      setEditingGroupId(null);
+      setActionRemarkId(null);
+      setActionGroupId(null);
+      setOverflowOpen(false);
+      setConfirmCancel(false);
+      setAwaitingNewObject(false);
+      setDictationDraft('');
+      setDictationUndoStack([]);
+      setIsDictating(true);
+    });
+
+    // Synchronous focus inside user tap opens iPhone / Android keyboard immediately
+    focusDictationInput(0);
+  };
+
+  const handleCommitDictationChunk = () => {
+    const chunk = dictationDraftRef.current.trim();
+    if (!chunk) {
       if (awaitingNewObject) {
-        onNotify('Сначала назовите новый объект голосом');
+        onNotify('Сначала назовите новый объект');
       } else {
         onNotify('Продиктуйте замечание, затем нажмите «+ Замечание»');
       }
+      focusDictationInput();
       return;
     }
 
     triggerHaptic(20, vibrationEnabled);
     hadLiveCommitsRef.current = true;
     const forceObj = awaitingNewObject;
-    setAwaitingNewObject(false);
-    setLiveStatus('saved');
-    onDictationFinished(chunk, {
-      forceNewObject: forceObj || undefined,
-      sessionId: dictationSessionIdRef.current ?? undefined,
-    });
-  };
 
-  const handleLiveNewObject = () => {
-    const session = speechSessionRef.current;
-    if (!session) return;
-    const chunk = session.cutSegment();
-
-    triggerHaptic(24, vibrationEnabled);
-
-    if (chunk.trim()) {
-      hadLiveCommitsRef.current = true;
-      const forceObj = awaitingNewObject;
+    flushSync(() => {
+      setAwaitingNewObject(false);
+      setConfirmCancel(false);
+      setDictationDraft('');
+      setDictationUndoStack([]);
       onDictationFinished(chunk, {
         forceNewObject: forceObj || undefined,
         sessionId: dictationSessionIdRef.current ?? undefined,
       });
-      setAwaitingNewObject(true);
+    });
+    dictationDraftRef.current = '';
+    activeCursorRef.current = 0;
+    focusDictationInput(0);
+  };
+
+  const handleDictationNewObject = () => {
+    const chunk = dictationDraftRef.current.trim();
+    triggerHaptic(24, vibrationEnabled);
+
+    if (chunk) {
+      hadLiveCommitsRef.current = true;
+      const forceObj = awaitingNewObject;
+      flushSync(() => {
+        setConfirmCancel(false);
+        setDictationDraft('');
+        setDictationUndoStack([]);
+        setAwaitingNewObject(true);
+        onDictationFinished(chunk, {
+          forceNewObject: forceObj || undefined,
+          sessionId: dictationSessionIdRef.current ?? undefined,
+        });
+      });
+      dictationDraftRef.current = '';
+      activeCursorRef.current = 0;
       onNotify('Назовите новый объект (стрелка, путь, мост…)');
+      focusDictationInput(0);
       return;
     }
 
@@ -935,78 +818,135 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         ? 'Назовите новый объект (стрелка, путь, мост…)'
         : 'Режим нового объекта отменён'
     );
+    focusDictationInput();
+  };
+
+  const applySingleWordDelete = (useLiveSelection: boolean): boolean => {
+    const curText = dictationDraftRef.current;
+    if (!curText) return false;
+
+    const el = dictationInputRef.current;
+    let selStart = activeCursorRef.current;
+    let selEnd = activeCursorRef.current;
+
+    if (useLiveSelection && el) {
+      selStart = el.selectionStart ?? curText.length;
+      selEnd = el.selectionEnd ?? curText.length;
+    }
+
+    const res = deleteWordAtCursor(curText, selStart, selEnd);
+    if (!res.changed) return false;
+
+    const prevSnapshot = { text: curText, cursor: selEnd };
+    dictationDraftRef.current = res.text;
+    activeCursorRef.current = res.cursor;
+
+    flushSync(() => {
+      setDictationUndoStack((prev) => [...prev.slice(-24), prevSnapshot]);
+      setDictationDraft(res.text);
+    });
+
+    if (el) {
+      el.focus();
+      el.setSelectionRange(res.cursor, res.cursor);
+    }
+    return true;
   };
 
   const handleDeleteWordDown = (e: React.PointerEvent) => {
     e.preventDefault();
-    const session = speechSessionRef.current;
-    if (!session) return;
     stopDeleteHold();
 
-    const remainingBefore = `${liveConfirmed} ${liveInterim}`
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean).length;
-    const removed = session.deleteLastWord();
-    if (!removed) return;
+    const changed = applySingleWordDelete(true);
+    if (!changed) return;
 
     triggerHaptic(14, vibrationEnabled);
 
-    if (remainingBefore <= 1) return;
+    if (!dictationDraftRef.current) return;
 
     window.addEventListener('pointerup', stopDeleteHold, { once: true });
     window.addEventListener('pointercancel', stopDeleteHold, { once: true });
 
     deleteHoldTimeoutRef.current = window.setTimeout(() => {
       deleteHoldIntervalRef.current = window.setInterval(() => {
-        const s = speechSessionRef.current;
-        if (!s || !s.deleteLastWord()) {
+        if (!applySingleWordDelete(false)) {
           stopDeleteHold();
           return;
         }
-        triggerHaptic(10, vibrationEnabled);
-      }, 210);
+        triggerHaptic(10, vibrationEnabledRef.current);
+      }, 190);
     }, 380);
   };
 
-  const handleStopDictation = () => {
+  const handleUndoDictationWord = () => {
+    if (dictationUndoStack.length === 0) return;
+    const prev = dictationUndoStack[dictationUndoStack.length - 1];
+    dictationDraftRef.current = prev.text;
+    activeCursorRef.current = prev.cursor;
+
+    flushSync(() => {
+      setDictationUndoStack((stack) => stack.slice(0, -1));
+      setDictationDraft(prev.text);
+    });
+    triggerHaptic(12, vibrationEnabled);
+    focusDictationInput(prev.cursor);
+  };
+
+  const handleFinishDictation = () => {
     clearTimers();
-    const session = speechSessionRef.current;
-    speechSessionRef.current = null;
-    const finalSpokenText = session ? session.stop() : '';
+    const finalText = dictationDraftRef.current.trim();
     const forceObj = awaitingNewObject;
     const sid = dictationSessionIdRef.current ?? undefined;
     dictationSessionIdRef.current = null;
     const hadCommits = hadLiveCommitsRef.current;
     hadLiveCommitsRef.current = false;
-    setIsRecording(false);
+
+    if (dictationInputRef.current) {
+      dictationInputRef.current.blur();
+    }
+
+    setIsDictating(false);
     setAwaitingNewObject(false);
-    setLiveStatus('listening');
     setConfirmCancel(false);
-    setLiveConfirmed('');
-    setLiveInterim('');
+    setDictationDraft('');
+    setDictationUndoStack([]);
+    dictationDraftRef.current = '';
 
     playRecordBeep('stop', soundVolume, vibrationEnabled);
 
-    if (!finalSpokenText.trim()) {
-      onNotify(
-        hadCommits
-          ? 'Диктовка завершена'
-          : 'Речь не распознана — попробуйте говорить чуть громче'
-      );
+    if (!finalText) {
+      if (hadCommits) {
+        onNotify('Диктовка завершена');
+      }
       return;
     }
 
-    onDictationFinished(finalSpokenText, {
+    onDictationFinished(finalText, {
       forceNewObject: forceObj || undefined,
       sessionId: sid,
     });
   };
 
   const handleCancelTap = () => {
+    // If nothing is typed/dictated in the box yet -> close immediately in 1 tap
+    if (!dictationDraftRef.current.trim()) {
+      clearTimers();
+      dictationSessionIdRef.current = null;
+      hadLiveCommitsRef.current = false;
+      if (dictationInputRef.current) {
+        dictationInputRef.current.blur();
+      }
+      setIsDictating(false);
+      setAwaitingNewObject(false);
+      setConfirmCancel(false);
+      setDictationDraft('');
+      setDictationUndoStack([]);
+      return;
+    }
+
     if (!confirmCancel) {
       setConfirmCancel(true);
-      onNotify('Нажмите «✕» ещё раз для отмены диктовки');
+      onNotify('Нажмите «✕» ещё раз, чтобы сбросить набранный текст');
       if (cancelConfirmTimerRef.current) window.clearTimeout(cancelConfirmTimerRef.current);
       cancelConfirmTimerRef.current = window.setTimeout(() => {
         setConfirmCancel(false);
@@ -1015,32 +955,18 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
 
     clearTimers();
-    if (speechSessionRef.current) {
-      speechSessionRef.current.cancel();
-      speechSessionRef.current = null;
-    }
     dictationSessionIdRef.current = null;
     hadLiveCommitsRef.current = false;
-    setIsRecording(false);
-    setAwaitingNewObject(false);
-    setLiveStatus('listening');
-    setConfirmCancel(false);
-    setElapsedSec(0);
-    setLiveConfirmed('');
-    setLiveInterim('');
-    onNotify('Диктовка отменена');
-  };
-
-  const handleSubmitKeyboardDraft = (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = keyboardDraft.trim();
-    if (!text) {
-      setKeyboardModalOpen(false);
-      return;
+    if (dictationInputRef.current) {
+      dictationInputRef.current.blur();
     }
-    setKeyboardModalOpen(false);
-    setKeyboardDraft('');
-    onDictationFinished(text);
+    setIsDictating(false);
+    setAwaitingNewObject(false);
+    setConfirmCancel(false);
+    setDictationDraft('');
+    setDictationUndoStack([]);
+    dictationDraftRef.current = '';
+    onNotify('Текущая фраза сброшена');
   };
 
   const datePlaceholder = formatDefaultDateTitle(note.createdAt);
@@ -1049,8 +975,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     month: 'long',
     year: 'numeric',
   });
-  const canUndo = undoSnapshot?.noteId === note.id && !isRecording;
-  const hasLiveText = Boolean(liveConfirmed || liveInterim);
+  const canUndo = undoSnapshot?.noteId === note.id && !isDictating;
+  const hasDraftText = dictationDraft.length > 0;
   const groupPendingDelete = confirmDeleteGroupId
     ? note.groups.find((g) => g.id === confirmDeleteGroupId) ?? null
     : null;
@@ -1075,7 +1001,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         <button
           className="icon-btn accent mobile-only"
           onClick={onBack}
-          disabled={isRecording}
+          disabled={isDictating}
           style={{ paddingLeft: 2, flexShrink: 0 }}
         >
           <ChevronLeft size={22} />
@@ -1086,7 +1012,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <button
             className="icon-btn accent"
             onClick={onOpenShare}
-            disabled={isRecording}
+            disabled={isDictating}
             title="Отправить осмотр в техотдел или мастеру"
           >
             <Share2 size={18} />
@@ -1096,7 +1022,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <button
             className="icon-btn"
             onClick={() => setOverflowOpen((v) => !v)}
-            disabled={isRecording}
+            disabled={isDictating}
             aria-label="Ещё действия"
             title="Ещё"
           >
@@ -1104,19 +1030,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </button>
         </div>
 
-        {overflowOpen && !isRecording && (
+        {overflowOpen && !isDictating && (
           <div className="overflow-menu" onClick={(e) => e.stopPropagation()}>
-            <button
-              className="overflow-item"
-              onClick={() => {
-                setOverflowOpen(false);
-                setKeyboardDraft('');
-                setKeyboardModalOpen(true);
-              }}
-            >
-              <Keyboard size={16} />
-              Диктовка с клавиатуры (офлайн)
-            </button>
             <button
               className="overflow-item"
               onClick={() => {
@@ -1146,20 +1061,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         ref={editorScrollRef}
         className="editor-scroll doc-plain-scroll"
         onClick={() => {
-          dismissAllEditing();
+          if (!isDictating) {
+            dismissAllEditing();
+          }
         }}
       >
         {/* HIDDEN EARLIER OBJECTS NOTICE DURING DICTATION */}
-        {isRecording && numberedGroups.length > visibleGroups.length && (
+        {isDictating && numberedGroups.length > visibleGroups.length && (
           <div className="focus-hint">
             Показаны 2 последних объекта (ещё {numberedGroups.length - visibleGroups.length} откроются
-            после остановки)
+            после завершения)
           </div>
         )}
 
-        <article className={`plain-doc-sheet ${isRecording ? 'is-recording' : ''}`}>
+        <article className={`plain-doc-sheet ${isDictating ? 'is-recording' : ''}`}>
           {/* DOCUMENT TITLE, DATE & QUIET 1-LINE GESTURE HINT */}
-          {!isRecording && (
+          {!isDictating && (
             <div className="plain-doc-header" onClick={(e) => e.stopPropagation()}>
               <AutoTextarea
                 className="editor-title-input"
@@ -1188,7 +1105,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           )}
 
           {/* EMPTY DOCUMENT SHEET — TAP ANYWHERE TO START TYPING ITEM 1 */}
-          {visibleGroups.length === 0 && !isRecording ? (
+          {visibleGroups.length === 0 && !isDictating ? (
             <div
               className="plain-doc-empty"
               onClick={(e) => {
@@ -1204,10 +1121,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           ) : (
             <div className="plain-doc-body">
               {visibleGroups.map(({ group, items }, idx) => {
-                const isCurrentFocus = isRecording && idx === visibleGroups.length - 1;
-                const isPrevFocus = isRecording && idx < visibleGroups.length - 1;
-                const isEditingHeader = !isRecording && editingGroupId === group.id;
-                const isHeaderMenuOpen = !isRecording && actionGroupId === group.id;
+                const isCurrentFocus = isDictating && idx === visibleGroups.length - 1;
+                const isPrevFocus = isDictating && idx < visibleGroups.length - 1;
+                const isEditingHeader = !isDictating && editingGroupId === group.id;
+                const isHeaderMenuOpen = !isDictating && actionGroupId === group.id;
                 const showHeader =
                   Boolean(group.objectName.trim()) || isEditingHeader || isHeaderMenuOpen;
 
@@ -1245,7 +1162,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (isRecording) return;
+                            if (isDictating) return;
                             if (longPressFiredRef.current) {
                               longPressFiredRef.current = false;
                               return;
@@ -1341,8 +1258,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                         const severity = detectRemarkSeverity(remark.text);
                         const isClosure = severity === 'closure';
                         const isRestriction = severity === 'restriction';
-                        const isEditingThis = !isRecording && editingRemarkId === remark.id;
-                        const isMenuOpen = !isRecording && actionRemarkId === remark.id;
+                        const isEditingThis = !isDictating && editingRemarkId === remark.id;
+                        const isMenuOpen = !isDictating && actionRemarkId === remark.id;
 
                         return (
                           <div
@@ -1374,7 +1291,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isRecording) return;
+                              if (isDictating) return;
                               if (longPressFiredRef.current) {
                                 longPressFiredRef.current = false;
                                 return;
@@ -1406,7 +1323,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                               {isEditingThis ? (
                                 <AutoTextarea
                                   value={remark.text}
-                                  disabled={isRecording}
+                                  disabled={isDictating}
                                   fontSize={fontSize}
                                   placeholder="Введите замечание..."
                                   textareaRef={(el) => {
@@ -1482,7 +1399,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           )}
 
           {/* SUBTLE TEXT LINKS FOR MANUAL ENTRY */}
-          {!isRecording && visibleGroups.length > 0 && (
+          {!isDictating && visibleGroups.length > 0 && (
             <div className="plain-inline-links" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
@@ -1504,7 +1421,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           )}
 
           {/* INLINE SUMMARY FOOTER RIGHT AT THE BOTTOM OF THE TEXT DOCUMENT */}
-          {!isRecording && summary.totalRemarks > 0 && (
+          {!isDictating && summary.totalRemarks > 0 && (
             <footer className="plain-doc-summary" onClick={(e) => e.stopPropagation()}>
               <div className="plain-summary-total">
                 Итого выявлено замечаний: <strong>{summary.totalRemarks}</strong>
@@ -1524,65 +1441,111 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           )}
         </article>
 
-        {/* LIVE STREAMING BIG-LETTER DICTATION BOX */}
-        {isRecording && (
-          <section className={`live-transcript-card ${awaitingNewObject ? 'awaiting-object' : ''}`}>
-            <div className="focus-recording-head">
+        {/* 100% OFFLINE DICTATION PANEL OVER NATIVE PHONE KEYBOARD */}
+        {isDictating && (
+          <section
+            className={`live-transcript-card offline-dict-card ${
+              awaitingNewObject ? 'awaiting-object' : ''
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="offline-dict-head">
               <div
-                className={`rec-dot-label ${
-                  !awaitingNewObject && liveStatus === 'saved' && !hasLiveText ? 'saved' : ''
-                }`}
+                className={`offline-dict-label ${awaitingNewObject ? 'awaiting' : ''}`}
               >
-                <span
-                  className={`rec-dot ${
-                    !awaitingNewObject && liveStatus === 'saved' && !hasLiveText ? 'saved' : ''
-                  }`}
-                />
-                {awaitingNewObject
-                  ? 'Назовите новый объект'
-                  : liveStatus === 'saved' && !hasLiveText
-                    ? 'Записано · говорите дальше'
-                    : 'Слушаю…'}
+                <span className={`offline-dict-dot ${awaitingNewObject ? 'awaiting' : ''}`} />
+                <span>{awaitingNewObject ? 'Новый объект' : 'Диктовка (офлайн)'}</span>
               </div>
-              <span className="rec-timer">{formatDuration(elapsedSec)}</span>
+
+              <div className="offline-dict-actions">
+                <button
+                  type="button"
+                  className="offline-dict-icon-btn"
+                  disabled={dictationUndoStack.length === 0}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleUndoDictationWord}
+                  aria-label="Вернуть стёртое слово"
+                  title="Вернуть стёртое слово"
+                >
+                  <Undo2 size={17} />
+                </button>
+                <button
+                  type="button"
+                  className={`offline-dict-icon-btn cancel ${confirmCancel ? 'confirming' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleCancelTap}
+                  aria-label={confirmCancel ? 'Подтвердить сброс' : 'Закрыть диктовку'}
+                  title={
+                    hasDraftText
+                      ? confirmCancel
+                        ? 'Нажмите ещё раз, чтобы сбросить текст'
+                        : 'Сбросить текущую фразу (2 нажатия)'
+                      : 'Закрыть диктовку'
+                  }
+                >
+                  <X size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="offline-dict-done-btn"
+                  onClick={handleFinishDictation}
+                >
+                  <Check size={16} />
+                  <span>Готово</span>
+                </button>
+              </div>
             </div>
 
-            <div className="live-transcript-body">
-              {hasLiveText ? (
-                <>
-                  {liveConfirmedDisplay && <span>{liveConfirmedDisplay} </span>}
-                  {liveInterim && <span className="live-interim">{liveInterim}</span>}
-                </>
-              ) : (
-                <span className="live-placeholder">
-                  {awaitingNewObject
-                    ? 'Скажите название объекта (Стрелка 12, Путь 3, Мост…) и нажмите «Создать»'
-                    : liveStatus === 'saved'
-                      ? 'Прошлая фраза уже в осмотре — назовите следующую стрелку, путь или замечание…'
-                      : 'Говорите — слова появятся здесь крупными буквами...'}
-                </span>
-              )}
-            </div>
-
-            <div className="live-hint">
-              {awaitingNewObject ? (
-                <>
-                  Нажмите <strong>«Создать»</strong>, чтобы зафиксировать название объекта, или
-                  продиктуйте сразу с замечанием
-                </>
-              ) : (
-                <>
-                  Кнопками ниже можно сразу переключить замечание, начать новый объект или стереть
-                  лишнее слово
-                </>
-              )}
-            </div>
+            <textarea
+              ref={dictationInputRef}
+              className="offline-dict-textarea"
+              rows={3}
+              enterKeyHint="send"
+              value={dictationDraft}
+              placeholder={
+                awaitingNewObject
+                  ? 'Назовите объект (Стрелка 12, Путь 3, Мост…) и нажмите «Создать»'
+                  : 'Нажмите микрофон на клавиатуре и говорите…'
+              }
+              onChange={(e) => {
+                const rawVal = e.target.value;
+                const nativeEv = e.nativeEvent as InputEvent | undefined;
+                // Handle Android/iOS soft-keyboard Return (insertLineBreak) & prevent stray "\n" after Enter
+                if (nativeEv?.inputType === 'insertLineBreak') {
+                  const cleaned = rawVal.replace(/\r?\n/g, ' ').trim();
+                  if (cleaned) {
+                    dictationDraftRef.current = cleaned;
+                    handleCommitDictationChunk();
+                  } else {
+                    dictationDraftRef.current = '';
+                    activeCursorRef.current = 0;
+                    setDictationDraft('');
+                  }
+                  return;
+                }
+                const val = rawVal.trim() === '' && /[\r\n]/.test(rawVal) ? '' : rawVal;
+                dictationDraftRef.current = val;
+                activeCursorRef.current = e.target.selectionStart ?? val.length;
+                setDictationDraft(val);
+                if (confirmCancel) setConfirmCancel(false);
+              }}
+              onSelect={(e) => {
+                activeCursorRef.current =
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleCommitDictationChunk();
+                }
+              }}
+            />
           </section>
         )}
       </div>
 
       {/* INLINE UNDO BAR AFTER DELETING A REMARK / EMPTY OBJECT */}
-      {!isRecording && deletedUndo && (
+      {!isDictating && deletedUndo && (
         <div className="delete-undo-bar">
           <span>{deletedUndo.label}</span>
           <button type="button" className="delete-undo-btn" onClick={handleRestoreDeleted}>
@@ -1592,13 +1555,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </div>
       )}
 
-      {/* LIVE DICTATION QUICK CONTROLS RIGHT UNDER THUMB (WITHOUT STOPPING MIC!) */}
-      {isRecording && (
-        <div className="live-controls-bar">
+      {/* OFFLINE DICTATION THUMB CONTROLS RIGHT ABOVE KEYBOARD (NEVER CLOSES KEYBOARD!) */}
+      {isDictating && (
+        <div className="live-controls-bar offline-controls-bar">
           <button
             type="button"
             className="live-ctrl-btn primary"
-            onClick={handleLiveCommitRemark}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleCommitDictationChunk}
           >
             <Plus size={18} />
             <span>{awaitingNewObject ? 'Создать' : 'Замечание'}</span>
@@ -1607,7 +1571,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <button
             type="button"
             className={`live-ctrl-btn ${awaitingNewObject ? 'active-obj' : ''}`}
-            onClick={handleLiveNewObject}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleDictationNewObject}
           >
             <FolderPlus size={18} />
             <span>Новый объект</span>
@@ -1616,13 +1581,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <button
             type="button"
             className="live-ctrl-btn erase"
-            disabled={!hasLiveText}
+            disabled={!hasDraftText}
             onPointerDown={handleDeleteWordDown}
             onPointerUp={stopDeleteHold}
             onPointerCancel={stopDeleteHold}
             onPointerLeave={stopDeleteHold}
+            onMouseDown={(e) => e.preventDefault()}
             onContextMenu={(e) => e.preventDefault()}
-            title="Нажмите, чтобы удалить последнее слово; удерживайте для быстрого удаления"
+            title="Удаляет слово слева от курсора (или выделенный фрагмент); удерживайте для быстрого удаления"
           >
             <Delete size={18} />
             <span>Слово</span>
@@ -1630,52 +1596,30 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </div>
       )}
 
-      {/* BOTTOM SINGLE-BUTTON DICTATION BAR */}
-      <div className="dictation-bar">
-        {isRecording ? (
-          <>
+      {/* BOTTOM SINGLE-BUTTON DICTATION BAR (HIDDEN WHILE KEYBOARD PANEL IS OPEN) */}
+      {!isDictating && (
+        <div className="dictation-bar">
+          {canUndo && (
             <button
               type="button"
-              className={`cancel-rec-btn ${confirmCancel ? 'confirming' : ''}`}
-              onClick={handleCancelTap}
-              aria-label={confirmCancel ? 'Подтвердить отмену' : 'Отменить диктовку'}
-              title={confirmCancel ? 'Нажмите ещё раз для отмены' : 'Отменить (2 нажатия)'}
+              className="undo-btn"
+              onClick={onUndoLastDictation}
+              title="Отменить последнюю диктовку"
             >
-              <X size={24} />
+              <Undo2 size={19} />
+              <span>Отменить</span>
             </button>
-            <button
-              type="button"
-              className="mic-main-btn recording"
-              onClick={handleStopDictation}
-            >
-              <Square size={19} fill="currentColor" />
-              <span>Остановить · {formatDuration(elapsedSec)}</span>
-            </button>
-          </>
-        ) : (
-          <>
-            {canUndo && (
-              <button
-                type="button"
-                className="undo-btn"
-                onClick={onUndoLastDictation}
-                title="Отменить последнюю диктовку"
-              >
-                <Undo2 size={19} />
-                <span>Отменить</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="mic-main-btn"
-              onClick={handleStartDictation}
-            >
-              <Mic size={22} />
-              <span>Диктовать</span>
-            </button>
-          </>
-        )}
-      </div>
+          )}
+          <button
+            type="button"
+            className="mic-main-btn"
+            onClick={handleStartDictation}
+          >
+            <Mic size={22} />
+            <span>Диктовать</span>
+          </button>
+        </div>
+      )}
 
       {/* CONFIRMATION DIALOG FOR DELETING AN OBJECT WITH REMARKS */}
       {groupPendingDelete && (
@@ -1718,45 +1662,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 Удалить
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* OFFLINE KEYBOARD-MIC FALLBACK MODAL */}
-      {keyboardModalOpen && (
-        <div className="modal-backdrop" onClick={() => setKeyboardModalOpen(false)}>
-          <div
-            className="modal-sheet"
-            style={{ maxWidth: 520 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3 className="modal-title">
-                <Keyboard size={19} />
-                Диктовка с клавиатуры (без интернета)
-              </h3>
-              <button className="icon-btn" onClick={() => setKeyboardModalOpen(false)}>
-                <X size={20} />
-              </button>
-            </div>
-            <form className="modal-body" onSubmit={handleSubmitKeyboardDraft}>
-              <div style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                Нажмите <strong>значок микрофона на клавиатуре телефона</strong> и продиктуйте
-                замечания. Затем нажмите <strong>«Добавить в осмотр»</strong> — программа сама
-                разложит текст по стрелкам/путям и исправит термины.
-              </div>
-              <textarea
-                className="keyboard-dictation-box"
-                rows={5}
-                autoFocus
-                placeholder="Нажмите микрофон на клавиатуре и говорите…"
-                value={keyboardDraft}
-                onChange={(e) => setKeyboardDraft(e.target.value)}
-              />
-              <button type="submit" className="btn-primary" style={{ width: '100%' }}>
-                Добавить в осмотр
-              </button>
-            </form>
           </div>
         </div>
       )}

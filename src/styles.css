@@ -3496,3 +3496,160 @@ button {
   color: var(--text);
   border: 1px solid var(--border-strong);
 }
+
+/* ---------- 100% OFFLINE KEYBOARD DICTATION PANEL (v3.3) ---------- */
+.offline-dict-card {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+  padding: 11px 13px 10px;
+  gap: 8px;
+}
+
+.offline-dict-card.awaiting-object {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.offline-dict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.offline-dict-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f766e;
+  letter-spacing: 0.01em;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.offline-dict-label.awaiting {
+  color: var(--accent-strong);
+}
+
+.offline-dict-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #0f766e;
+  flex-shrink: 0;
+}
+
+.offline-dict-dot.awaiting {
+  background: var(--accent);
+}
+
+.offline-dict-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.offline-dict-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.offline-dict-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.offline-dict-icon-btn.cancel.confirming {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.offline-dict-done-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.offline-dict-done-btn:active {
+  transform: scale(0.97);
+}
+
+.offline-dict-textarea {
+  width: 100%;
+  min-height: 86px;
+  max-height: 170px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.42;
+  padding: 2px 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.offline-dict-textarea::placeholder {
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 16px;
+}
+
+.font-large .offline-dict-textarea {
+  font-size: 19.5px;
+}
+
+.font-xlarge .offline-dict-textarea {
+  font-size: 21px;
+}
+
+.offline-controls-bar {
+  padding-bottom: calc(8px + var(--safe-bottom));
+}
+
+@media (max-width: 380px) {
+  .offline-dict-label {
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .offline-dict-done-btn {
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+
+  .offline-dict-icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+}

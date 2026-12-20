@@ -8,8 +8,10 @@ import {
   RemarkSeverity,
   updateRemarkWithGrace,
 } from '../storage/db';
-import { PAUSE_BOUNDARY_MARKER } from './liveSpeech';
 import { applyRailwayCorrection } from './railwayCorrector';
+
+/** Internal pause boundary sentinel used by the parser when segments have explicit pause boundaries. */
+export const PAUSE_BOUNDARY_MARKER = '\u241e';
 
 export interface ObjectBreakdown {
   switches: number;
