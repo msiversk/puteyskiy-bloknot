@@ -966,17 +966,30 @@ export function parseDictationToSegments(
   );
 
   // 3c. Mid-utterance prepositional switches ONLY when NOT preceded by a defect action verb/noun or leading km coordinate
-  // Supports iOS "на стрелки 6", "на трубе ПК9", "на переезде", and trailing switch after measurement ("7 мм на стрелки 6")
+  // Supports iOS "на стрелки 6", "на 10-м стрелочный переводе", "на трубе ПК9", "на переезде", and trailing switch after measurement ("7 мм на стрелки 6")
+  const BDP_LEFT_END_RE =
+    /(?:запрет[а-яё]*\s+движени[а-яё]*|движени[а-яё]*|км\/ч|ограничени[а-яё]*|скорост[а-яё]*|предупреждени[а-яё]*|закрыти[а-яё]*|закрыт[а-яё]*|ду-?61|ду-?46|пу-?28)\s*$/i;
+  const CONTINUATION_TAIL_AFTER_OBJ_RE =
+    /^(?:$|[.!?]|(?:до\s+(?:устранени|конц|окончани|сняти|особого)|на\s+(?:период|время|срок)|по\s+ду-?\d+|в\s+(?:пу-?\d+|ду-?\d+)|для\s+движени|с\s+выдач|со\s+скорост))/i;
+
   marked = marked.replace(
     new RegExp(
-      `([,\\s]+)((?:на|по|в)\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[еу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелк[еиу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|\\d+[а-яёa-z]?(?:[-\\/]\\d+)?(?:-(?:й|ой|ей|м|ом|ем))?\\s+(?:стрелк[аеи]|стрелочном\\s+переводе)|пути\\s*(?:№|номер)\\s*\\d+|\\d+(?:-?(?:му|ему|м|ом|ем))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пути|\\d+(?:-?(?:му|ему|м|ом|ем))?\\s+тупик[еу]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?\\s+(?:мост[ауе]?|переезд[ауе]?|труб[аеу]|путепровод[ауе]?|тоннел[ьеяю])|(?:труб[еу]|тоннел[ею])\\s+(?:№\\s*\\d+|\\d+\\s*км(?:\\s*ПК\\d+)?|ПК\\d+)|переезд[е](?=\\s+[а-яё])))`,
+      `([,\\s]+)((?:на|по|в)\\s+(?:стрелочн[а-яё]{2,3}\\s+перевод[еу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелк[еиу]\\s*(?:№|номер)?\\s*\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|\\d+[а-яёa-z]?(?:[-\\/]\\d+)?(?:-(?:й|ой|ей|м|ом|ем))?\\s+(?:стрелк[аеи]|стрелочн(?:ом|ый|ому)\\s+переводе)|пути\\s*(?:№|номер)\\s*\\d+|\\d+(?:-?(?:му|ему|м|ом|ем))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)?пути|\\d+(?:-?(?:му|ему|м|ом|ем))?\\s+тупик[еу]|\\d+\\s*км(?:\\s*ПК\\d+(?:-\\d+)?)?\\s+(?:мост[ауе]?|переезд[ауе]?|труб[аеу]|путепровод[ауе]?|тоннел[ьеяю])|(?:труб[еу]|тоннел[ею])\\s+(?:№\\s*\\d+|\\d+\\s*км(?:\\s*ПК\\d+)?|ПК\\d+)|переезд[е](?=\\s+[а-яё])))`,
       'gi'
     ),
     (match, _ws: string, phrase: string, offset: number, full: string) => {
       const leftContext = full.slice(Math.max(0, offset - 45), offset).trim();
       const rightContext = full.slice(offset + match.length).trim();
       if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
-        return match;
+        // If left ended with a БДП directive ("запретить движение", "40 км/ч") AND right clearly starts a NEW defect (not just "до устранения"), DO split!
+        const rightWords = rightContext.split(/\s+/).filter(Boolean).length;
+        const canSplitAfterBdp =
+          BDP_LEFT_END_RE.test(leftContext) &&
+          rightWords >= 3 &&
+          !CONTINUATION_TAIL_AFTER_OBJ_RE.test(rightContext);
+        if (!canSplitAfterBdp) {
+          return match;
+        }
       }
       // If trailing at end of utterance (no right text), only split if it's a turnout switch preceded by a completed measurement ("7 мм на стрелки 6")
       if (!rightContext || /^[.!?]+$/.test(rightContext)) {
@@ -988,8 +1001,11 @@ export function parseDictationToSegments(
     }
   );
 
-  // 3c-2. v4.0.1: Unambiguous nominative object switches mid-stream (and trailing nominative "стрелочный перевод 3"!) even WITHOUT "№" or comma
-  // ("...к подушкам башмаков стрелочный перевод 12 ...", "...подтянуть рабочую тягу стрелочный перевод 3", "...выплеск 3 шпалы стрелка 12 ...", "...рихтовка и подбивка 220 км ПК8 ...")
+  // 3c-2. v4.0.2: Unambiguous nominative object switches mid-stream (and trailing nominative "стрелочный перевод 3"!) even WITHOUT "№" or comma
+  // ("...к подушкам башмаков стрелочный перевод 12 ...", "...25 км/ч 142 км ПК8 ...", "...подтянуть рабочую тягу стрелочный перевод 3")
+  const NOMINATIVE_OBJ_BLOCK_RE =
+    /(?:перешит[а-яё]*|выправ[а-яё]*|подбит[а-яё]*|рихт[а-яё]*|замен[а-яё]*|установ[а-яё]*|закреп[а-яё]*|провер[а-яё]*|очист[а-яё]*|выруб[а-яё]*|\d+\s*км(?:\s*ПК\d+(?:-\d+)?)?(?:\s*зв\d+)?)\s*$/i;
+
   marked = marked.replace(
     new RegExp(
       `([,\\s]+)((?:стрелочный\\s+перевод\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|СП\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|стрелка\\s*(?:№\\s*)?\\d+[а-яёa-z]?(?:[-\\/]\\d+)?|тупик\\s*(?:№\\s*)?\\d+|(?:мост|путепровод|тоннель|труба|переезд)\\s+(?:на\\s+)?(?:\\d+\\s*км(?:\\s+ПК\\d+)?|ПК\\d+)|\\d+(?:-?(?:й|ый|ой))\\s+(?:${TRACK_ADJ_PATTERN}\\s+)путь|\\d+\\s*км\\s+ПК\\d+(?:-\\d+)?))(?=$|[.!?]|\\s+[а-яёa-z0-9])`,
@@ -1006,7 +1022,7 @@ export function parseDictationToSegments(
       if (/^СП(?=$|[^а-яёa-z0-9])/i.test(phrase) && /(?:^|[\s,])крив[а-яё]*$/i.test(leftContext)) {
         return match;
       }
-      if (DEFECT_ACTION_BEFORE_OBJ_RE.test(leftContext)) {
+      if (NOMINATIVE_OBJ_BLOCK_RE.test(leftContext)) {
         return match;
       }
       // If trailing at the very end of a chunk, only split unambiguous nominative "стрелочный перевод N" / "стрелка N" / "СП №N"

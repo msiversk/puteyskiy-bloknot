@@ -4126,6 +4126,16 @@ export function applyRailwayCorrection(
       applied.add('рихтовка и подбивка');
       return `${p1}рихтовка и подбивка`;
     })
+    // "четвёртой степени" -> "4-й степени", "третьей степени" -> "3-й степени"
+    .replace(
+      /(^|[^а-яё])(перв|втор|треть|четв[её]рт)(?:ой|ая|ую)\s+степени(?=$|[^а-яё])/gi,
+      (_m, p1: string, stem: string) => {
+        const s = stem.toLowerCase();
+        const num = s.startsWith('перв') ? '1' : s.startsWith('втор') ? '2' : s.startsWith('треть') ? '3' : '4';
+        applied.add(`${num}-й степени`);
+        return `${p1}${num}-й степени`;
+      }
+    )
     // Stuttered measurement duplication ("3 мм. 3 мм к подушкам" -> "3 мм к подушкам")
     .replace(/(\d+(?:,\d+)?\s*мм)[.,\s]+\1(?=$|[^а-яё0-9])/gi, '$1');
 

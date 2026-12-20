@@ -917,4 +917,49 @@ describe('inspectionParser', () => {
     expect(sp3Text).toContain('сбиты ординаты');
     expect(sp3Text).toContain('рихтовка и подбивка требуется');
   });
+
+  it('v4.0.2 real Blocks 1-2 iPhone continuous stream: split after БДП directives + противо NOM, сергей, пул 28, ЖБИ 65 & от слоя', () => {
+    const block1 = parseDictationToSegments(
+      'Стрелочный перевод №1/3 В корне левого остряка излом накладки запретить движение на 4-й стрелке ослабление клеммных и закладных болтов на скреплении КБ-65 заменить две двух вековые шайбы и 3 путевых шурупа стрелочный перевод 7 в окрашивания остряка в противо NOM направлении глубиной 3,5 мм длиной 250 выдать предупреждение 40 км/ч по ДУ-61 на 10-м стрелочный переводе сухую скользун люфт в сергей рабочей тяги проверить зазор в корне остряка и чистит желоба в крестовине',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const g1 = appendSegmentsToGroups([], block1).groups;
+    expect(g1.map((g) => g.objectName)).toEqual([
+      'Стрелочный перевод №1/3',
+      'Стрелочный перевод №4',
+      'Стрелочный перевод №7',
+      'Стрелочный перевод №10',
+    ]);
+    expect(g1[0].remarks[0].text).toBe('В корне левого остряка излом накладки запретить движение');
+    expect(detectRemarkSeverity(g1[0].remarks[0].text)).toBe('closure');
+    expect(g1[1].remarks.map((r) => r.text).join(' ')).toContain('2 двухвитковые шайбы и 3 путевых шурупа');
+    expect(detectRemarkSeverity(g1[1].remarks.map((r) => r.text).join(' '))).toBe('normal');
+    expect(g1[2].remarks[0].text).toContain(
+      'Выкрашивание остряка в противошёрстном направлении глубиной 3,5 мм длиной 250 мм выдать предупреждение 40 км/ч по ДУ-61'
+    );
+    expect(detectRemarkSeverity(g1[2].remarks[0].text)).toBe('restriction');
+    expect(g1[3].remarks[0].text).toContain('Сухой скользун люфт в серьге рабочей тяги проверить зазор в корне остряка и очистить желоба в крестовине');
+    expect(detectRemarkSeverity(g1[3].remarks[0].text)).toBe('normal');
+
+    const block2 = parseDictationToSegments(
+      '2-й главный путь 142 км ПК3 в уравнительном пролёте растянутый стыковой зазор 22 мм на скреплении ЖБИ 65 заменить 4 подрельсовые прокладки и 2 клеммы. 142 км ПК5 углы в плане просадка 24 мм четвёртой степени ограничение скорости 25 км/ч 142 км ПК8 от слоя наплавки на крестовине код дефекта 21 записать пул 28 замечания по прошлому обходу не закрыта',
+      DEFAULT_RAILWAY_RULES,
+      true
+    );
+    const g2 = appendSegmentsToGroups([], block2).groups;
+    expect(g2.length).toBe(1);
+    expect(g2[0].objectName).toBe('2-й главный путь');
+    const pk3 = g2[0].remarks.find((r) => r.text.includes('142 км ПК3'));
+    const pk5 = g2[0].remarks.find((r) => r.text.includes('142 км ПК5'));
+    const pk8 = g2[0].remarks.find((r) => r.text.includes('142 км ПК8'));
+    const g2All = g2[0].remarks.map((r) => r.text).join(' | ');
+    expect(pk3?.text).toContain('растянутый стыковой зазор 22 мм');
+    expect(g2All).toContain('На скреплении ЖБР-65 заменить 4 подрельсовые прокладки и 2 клеммы');
+    expect(pk5?.text).toContain('4-й степени ограничение скорости 25 км/ч');
+    expect(pk5?.text).not.toContain('142 км ПК8');
+    expect(detectRemarkSeverity(pk5!.text)).toBe('restriction');
+    expect(pk8?.text).toContain('отслоение наплавки на крестовине код дефекта 21 записать в ПУ-28 замечание по прошлому обходу не закрыто');
+    expect(detectRemarkSeverity(pk8!.text)).toBe('normal');
+  });
 });
