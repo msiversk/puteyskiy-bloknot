@@ -1,4 +1,10 @@
 import { BASE_WHISPER_RAILWAY_PROMPT, DictionaryRule } from '../data/railwayDictionary';
+import {
+  cleanKeyboardPausePeriods,
+  cleanKeyboardStuttersAndDuplicates,
+  cleanMidSentenceCapitals,
+  normalizeKeyboardUnicode,
+} from './keyboardHygiene';
 
 export interface CorrectionResult {
   text: string;
@@ -472,6 +478,10 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
     [/(^|[^а-яё])(мастов)([а-яё]{2,3})(?=\s+брус)/gi, 'мостов', 'мостовой брус'],
     [/(^|[^а-яё])(под\s+ферменн)([а-яё]{2,3})(?=$|[^а-яё])/gi, 'подферменн', 'подферменная'],
     [/(^|[^а-яё])(выщелачивань)([а-яё]{1,2})(?=$|[^а-яё])/gi, 'выщелачивани', 'выщелачивание'],
+    // v3.4.0 stem rules from PTM/STM manuals & expert council (preserve all 6 cases!)
+    [/(^|[^а-яё])(тарелочн)([а-яё]{2,3})(?=\s+шайб)/gi, 'тарельчат', 'тарельчатая шайба'],
+    [/(^|[^а-яё])(пучин|пучен)(ые|ых|ым|ыми|ая|ой|ую)(?=\s+(?:подклад|карточ|костыл|горб))/gi, 'пучинн', 'пучинные'],
+    [/(^|[^а-яё])(лапочн|лапат)([а-яё]{2,3})(?=\s+болт)/gi, 'лапчат', 'лапчатые болты'],
   ];
 
   for (const [re, canonStem, tag] of stemRules) {
@@ -957,6 +967,325 @@ function applyMorphologicalStemRules(input: string, applied: Set<string>): strin
       return `${p1}${preserveInitialCase(orig, 'нашпальная')} ${noun}`;
     }
   );
+
+  // ---------- v3.4.0: CONTEXT-GATED KEYBOARD TRAPS, ACT VERBS & GRAMMAR ----------
+
+  // 1. Context-gated keyboard ASR traps (strictly gated so common words stay intact!)
+  // "снятие головки рельса / в стыке / сердечника / усовика / конца рельса" -> "смятие ..." (NEVER "снятие ограничения"!)
+  out = out.replace(
+    /(^|[^а-яё])сняти(е|я|ю|ем|и)(\s+(?:головк[а-яё]*|конц[а-яё]*\s+рельс|в\s+стык[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|остряк[а-яё]*|рельс[а-яё]*))(?=$|[^а-яё])/gi,
+    (_m, p1: string, end: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('смятие');
+      return `${p1}${preserveInitialCase(orig, `смяти${end}`)}${tail}`;
+    }
+  );
+  // "выкашивание металла / сердечника / усовика / остряка / головки" -> "выкрашивание ..."
+  out = out.replace(
+    /(^|[^а-яё])выкашивани(е|я|ю|ем|и)(\s+(?:металл[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*|остряк[а-яё]*|головк[а-яё]*|в\s+усовик|в\s+сердечник|на\s+головк))(?=$|[^а-яё])/gi,
+    (_m, p1: string, end: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('выкрашивание');
+      return `${p1}${preserveInitialCase(orig, `выкрашивани${end}`)}${tail}`;
+    }
+  );
+  // "заливание лотка / трубы / кювета / оголовка / дренажа" -> "заиливание ..."
+  out = out.replace(
+    /(^|[^а-яё])заливани(е|я|ю|ем|и)(\s+(?:лотк[а-яё]*|труб[а-яё]*|кювет[а-яё]*|оголовк[а-яё]*|дренаж[а-яё]*|канав[а-яё]*))(?=$|[^а-яё])/gi,
+    (_m, p1: string, end: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('заиливание');
+      return `${p1}${preserveInitialCase(orig, `заиливани${end}`)}${tail}`;
+    }
+  );
+  // "природная / приводная кривая" -> "переводная кривая"
+  out = out.replace(
+    /(^|[^а-яё])при(?:родн|водн)([а-яё]{2,3})(\s+крив[а-яё]{2,3})(?=$|[^а-яё])/gi,
+    (_m, p1: string, end: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('переводная кривая');
+      return `${p1}${preserveInitialCase(orig, `переводн${end}`)}${tail}`;
+    }
+  );
+  // "на участке до добить костыли / костыльного скрепления" -> "на участке ДО ..." (never "до 5 км")
+  out = out.replace(
+    /(^|[^а-яё])(на\s+участк[а-яё]+\s+)до(\s+(?:добит|забит|замен|костыл|шпал|подклад|шайб|скреплен))/gi,
+    (_m, p1: string, left: string, tail: string) => {
+      applied.add('ДО');
+      return `${p1}${left}ДО${tail}`;
+    }
+  );
+
+  // 2. Inspection-report verbs: imperative 2nd-person plural (-те) -> strict act infinitive
+  // Strictly avoids homonyms ("устой", "застой", "три", "смотрите", "давайте") and singular imperatives!
+  const ACT_VERB_IMP_TO_INF: Record<string, string> = {
+    замените: 'заменить',
+    подтяните: 'подтянуть',
+    протяните: 'протянуть',
+    затяните: 'затянуть',
+    установите: 'установить',
+    закрепите: 'закрепить',
+    выправьте: 'выправить',
+    поправьте: 'поправить',
+    исправьте: 'исправить',
+    оправьте: 'оправить',
+    подбейте: 'подбить',
+    добейте: 'добить',
+    забейте: 'забить',
+    перешейте: 'перешить',
+    отрихтуйте: 'отрихтовать',
+    рихтуйте: 'рихтовать',
+    отрегулируйте: 'отрегулировать',
+    пополните: 'пополнить',
+    подсыпьте: 'подсыпать',
+    очистите: 'очистить',
+    прочистите: 'прочистить',
+    вырубите: 'вырубить',
+    скосите: 'скосить',
+    уберите: 'убрать',
+    наплавьте: 'наплавить',
+    отшлифуйте: 'отшлифовать',
+    шлифуйте: 'шлифовать',
+    зачистите: 'зачистить',
+    приварите: 'приварить',
+    заварите: 'заварить',
+    смажьте: 'смазать',
+    покрасьте: 'покрасить',
+    обновите: 'обновить',
+    восстановите: 'восстановить',
+    усильте: 'усилить',
+    промерьте: 'промерить',
+    проверьте: 'проверить',
+    разгоните: 'разогнать',
+    прогоните: 'прогнать',
+    срежьте: 'срезать',
+    вырежьте: 'вырезать',
+    выровняйте: 'выровнять',
+    демонтируйте: 'демонтировать',
+    смонтируйте: 'смонтировать',
+    зашплинтуйте: 'зашплинтовать',
+    запишите: 'записать',
+    ограничьте: 'ограничить',
+    закройте: 'закрыть',
+    уложите: 'уложить',
+    разложите: 'разложить',
+    разберите: 'разобрать',
+    переберите: 'перебрать',
+  };
+  const actVerbRe = new RegExp(
+    `(^|[^а-яё])(${Object.keys(ACT_VERB_IMP_TO_INF).join('|')})(?=$|[^а-яё])`,
+    'gi'
+  );
+  out = out.replace(actVerbRe, (_m, p1: string, verb: string) => {
+    const inf = ACT_VERB_IMP_TO_INF[verb.toLowerCase()];
+    if (!inf) return _m;
+    applied.add(inf);
+    return `${p1}${preserveInitialCase(verb, inf)}`;
+  });
+  // Context-gated act verbs: "направьте крестовину -> наплавить", "снимите накат -> снять", etc.
+  out = out.replace(
+    /(^|[^а-яё])направьте(\s+(?:крестовин[уе]|сердечник[а-яё]*|усовик[а-яё]*|остряк[а-яё]*|рельс[а-яё]*|стык[а-яё]*))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('наплавить');
+      return `${p1}${preserveInitialCase(orig, 'наплавить')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])направьте(\s+(?:заявк|письм|уведомлен|телеграмм))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('направить');
+      return `${p1}${preserveInitialCase(orig, 'направить')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])снимите(\s+(?:накат|наплыв|заусенц|ограничени|предупреждени|фаск))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('снять');
+      return `${p1}${preserveInitialCase(orig, 'снять')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])сбейте(\s+(?:накат|заусенц|наплыв|л[её]д|налед))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('сбить');
+      return `${p1}${preserveInitialCase(orig, 'сбить')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])выдайте(\s+(?:предупреждени|ограничени|бланк|ду-?61))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('выдать');
+      return `${p1}${preserveInitialCase(orig, 'выдать')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])поставьте(\s+(?:накладк|струбцин|болт|шплинт|знак|отметк|шайб|прокладк))/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('поставить');
+      return `${p1}${preserveInitialCase(orig, 'поставить')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])примите(\s+меры)/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('принять');
+      return `${p1}${preserveInitialCase(orig, 'принять')}${tail}`;
+    }
+  );
+
+  // 3. Railway grammar: gender / case / number agreement fixes
+  // "по главной пути / на боковой пути / на 1-й пути" -> masculine "путь"
+  out = out.replace(
+    /(^|[^а-яё])(по\s+)(главной|боковой|при[её]мо-?\s*отправочной|вытяжной|соединительной|сортировочной|обгонной|ходовой|подъездной)(\s+пути)(?=$|[^а-яё])/gi,
+    (_m, p1: string, prep: string, adj: string, tail: string) => {
+      const adjLow = adj.toLowerCase();
+      const fixedAdj = adjLow.endsWith('ой') ? `${adj.slice(0, -2)}ому` : adj;
+      applied.add('по пути');
+      return `${p1}${prep}${fixedAdj}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(на\s+)(главной|боковой|при[её]мо-?\s*отправочной|вытяжной|соединительной|сортировочной|обгонной|ходовой|подъездной)(\s+пути)(?=$|[^а-яё])/gi,
+    (_m, p1: string, prep: string, adj: string, tail: string) => {
+      const fixedAdj = adj.toLowerCase().endsWith('ой') ? `${adj.slice(0, -2)}ом` : adj;
+      applied.add('на пути');
+      return `${p1}${prep}${fixedAdj}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(главная|боковая|вытяжная|соединительная|сортировочная|обгонная|ходовая|подъездная)(\s+путь)(?=$|[^а-яё])/gi,
+    (_m, p1: string, adj: string, tail: string) => {
+      const low = adj.toLowerCase();
+      const mascEnd = /^(?:боков|вытяжн|ходов)$/.test(low.slice(0, -2)) ? 'ой' : 'ый';
+      applied.add('путь');
+      return `${p1}${adj.slice(0, -2)}${mascEnd}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(по\s+)(\d+)-й(\s+пути)(?=$|[^а-яё])/gi,
+    (_m, p1: string, prep: string, num: string, tail: string) => {
+      applied.add(`по ${num}-му пути`);
+      return `${p1}${prep}${num}-му${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(на\s+)(\d+)-й(\s+пути)(?=$|[^а-яё])/gi,
+    (_m, p1: string, prep: string, num: string, tail: string) => {
+      applied.add(`на ${num}-м пути`);
+      return `${p1}${prep}${num}-м${tail}`;
+    }
+  );
+  // "по левому/правому нити", "на левом/правом нити" -> feminine "нить"
+  out = out.replace(
+    /(^|[^а-яё])((?:по|на)\s+)(левому|правому|левом|правом)(\s+нити)(?=$|[^а-яё])/gi,
+    (_m, p1: string, prep: string, side: string, tail: string) => {
+      const fixed = side.toLowerCase().startsWith('лев') ? 'левой' : 'правой';
+      applied.add(`${fixed} нити`);
+      return `${p1}${prep}${preserveInitialCase(side, fixed)}${tail}`;
+    }
+  );
+  // Side agreement on switch elements ("левой остряка" -> "левого остряка", "в корне левый остряк" -> "в корне левого остряка")
+  out = out.replace(
+    /(^|[^а-яё])(левой|правой)(\s+(?:остряка|рамного\s+рельса))(?=$|[^а-яё])/gi,
+    (_m, p1: string, side: string, tail: string) => {
+      const fixed = side.toLowerCase().startsWith('лев') ? 'левого' : 'правого';
+      applied.add(fixed);
+      return `${p1}${preserveInitialCase(side, fixed)}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])(в\s+(?:корне|острие)\s+)(левый|правый)\s+остряк(?=$|[^а-яё])/gi,
+    (_m, p1: string, loc: string, side: string) => {
+      const fixed = side.toLowerCase().startsWith('лев') ? 'левого' : 'правого';
+      applied.add(`${fixed} остряка`);
+      return `${p1}${loc}${fixed} остряка`;
+    }
+  );
+  // Plural predicates before plural fastener/bolt nouns ("отсутствует клеммные болты" -> "отсутствуют ...")
+  out = out.replace(
+    /(^|[^а-яё])отсутствует(\s+(?:(?:стыковые|клеммные|закладные|корневые|контррельсовые|упорные|лапчатые|высокопрочные)\s+болты|болты|клеммы|гайки|шайбы|костыли|шурупы|противоугоны|прокладки|шплинты))(?=$|[^а-яё])/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('отсутствуют');
+      return `${p1}${preserveInitialCase(orig, 'отсутствуют')}${tail}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яё])ослаблен(?:а|о)?(\s+(?:(?:клеммные|закладные|корневые|контррельсовые|упорные|лапчатые|высокопрочные)\s+болты|клеммы|гайки|шурупы))(?=$|[^а-яё])/gi,
+    (_m, p1: string, tail: string) => {
+      const orig = _m.slice(p1.length);
+      applied.add('ослаблены');
+      return `${p1}${preserveInitialCase(orig, 'ослаблены')}${tail}`;
+    }
+  );
+  // Accusative instead of prepositional after defects ("просадка в стык / в изостык / в крестовину / в горло крестовины")
+  out = out.replace(
+    /(^|[^а-яё])((?:просадк[а-яё]*|выплеск[а-яё]*|накат[а-яё]*|наплыв[а-яё]*|седловин[а-яё]*|ступеньк[а-яё]*|зазор[а-яё]*|смяти[а-яё]*|трещин[а-яё]*|выкрашивани[а-яё]*)\s+в\s+)(стык|изостыку?|крестовину|горло\s+крестовины|хвост\s+крестовины)(?=$|[^а-яё])/gi,
+    (_m, p1: string, left: string, loc: string) => {
+      const l = loc.toLowerCase();
+      const fixed =
+        l === 'стык'
+          ? 'стыке'
+          : l.startsWith('изостык')
+            ? 'изостыке'
+            : l === 'крестовину'
+              ? 'крестовине'
+              : l.startsWith('горло')
+                ? 'горле крестовины'
+                : 'хвосте крестовины';
+      applied.add(`в ${fixed}`);
+      return `${p1}${left}${fixed}`;
+    }
+  );
+  // "ширина/сужение/перешивка колея" -> "... колеи"
+  out = out.replace(
+    /(^|[^а-яё])(ширин[а-яё]*|сужени[а-яё]*|перешивк[а-яё]*)\s+колея(?=$|[^а-яё])/gi,
+    (_m, p1: string, left: string) => {
+      applied.add('колеи');
+      return `${p1}${left} колеи`;
+    }
+  );
+  // Common gender mismatches on railway & ИССО terms
+  const genderPairs: Array<[RegExp, string, string]> = [
+    [/(^|[^а-яё])(подрельсовый)(\s+прокладка)(?=$|[^а-яё])/gi, 'подрельсовая', 'подрельсовая прокладка'],
+    [/(^|[^а-яё])(нашпальный)(\s+прокладка)(?=$|[^а-яё])/gi, 'нашпальная', 'нашпальная прокладка'],
+    [/(^|[^а-яё])(тарельчатый)(\s+шайба)(?=$|[^а-яё])/gi, 'тарельчатая', 'тарельчатая шайба'],
+    [/(^|[^а-яё])(двухвитковый)(\s+шайба)(?=$|[^а-яё])/gi, 'двухвитковая', 'двухвитковая шайба'],
+    [/(^|[^а-яё])(стыковой)(\s+накладка)(?=$|[^а-яё])/gi, 'стыковая', 'стыковая накладка'],
+    [/(^|[^а-яё])(переходной)(\s+накладка)(?=$|[^а-яё])/gi, 'переходная', 'переходная накладка'],
+    [/(^|[^а-яё])(контрольный)(\s+тяга)(?=$|[^а-яё])/gi, 'контрольная', 'контрольная тяга'],
+    [/(^|[^а-яё])(рабочий)(\s+тяга)(?=$|[^а-яё])/gi, 'рабочая', 'рабочая тяга'],
+    [/(^|[^а-яё])(межостряковый)(\s+тяга)(?=$|[^а-яё])/gi, 'межостряковая', 'межостряковая тяга'],
+    [/(^|[^а-яё])(нулевая)(\s+зазор)(?=$|[^а-яё])/gi, 'нулевой', 'нулевой зазор'],
+    [/(^|[^а-яё])(слитая)(\s+зазор)(?=$|[^а-яё])/gi, 'слитой', 'слитой зазор'],
+    [/(^|[^а-яё])(растянутая)(\s+зазор)(?=$|[^а-яё])/gi, 'растянутый', 'растянутый зазор'],
+    [/(^|[^а-яё])(температурная)(\s+зазор)(?=$|[^а-яё])/gi, 'температурный', 'температурный зазор'],
+    [/(^|[^а-яё])(привед[её]нн(?:ое|ая))(\s+износ)(?=$|[^а-яё])/gi, 'приведённый', 'приведённый износ'],
+    [/(^|[^а-яё])(волнообразн(?:ое|ая))(\s+износ)(?=$|[^а-яё])/gi, 'волнообразный', 'волнообразный износ'],
+    [/(^|[^а-яё])(деформационн(?:ая|ое))(\s+шов)(?=$|[^а-яё])/gi, 'деформационный', 'деформационный шов'],
+    [/(^|[^а-яё])(переездн(?:ая|ое))(\s+настил)(?=$|[^а-яё])/gi, 'переездной', 'переездной настил'],
+    [/(^|[^а-яё])(резинокордов(?:ая|ое))(\s+настил)(?=$|[^а-яё])/gi, 'резинокордовый', 'резинокордовый настил'],
+    [/(^|[^а-яё])(прол[её]тный)(\s+строение)(?=$|[^а-яё])/gi, 'пролётное', 'пролётное строение'],
+    [/(^|[^а-яё])(мостовой)(\s+полотно)(?=$|[^а-яё])/gi, 'мостовое', 'мостовое полотно'],
+    [/(^|[^а-яё])(балластный)(\s+корыто)(?=$|[^а-яё])/gi, 'балластное', 'балластное корыто'],
+    [/(^|[^а-яё])(водопропускной)(\s+труба)(?=$|[^а-яё])/gi, 'водопропускная', 'водопропускная труба'],
+    [/(^|[^а-яё])(шкафной)(\s+стенка)(?=$|[^а-яё])/gi, 'шкафная', 'шкафная стенка'],
+    [/(^|[^а-яё])(подферменный)(\s+площадка)(?=$|[^а-яё])/gi, 'подферменная', 'подферменная площадка'],
+  ];
+  for (const [re, fixed, tag] of genderPairs) {
+    out = out.replace(re, (_m, p1: string, adj: string, tail: string) => {
+      applied.add(tag);
+      return `${p1}${preserveInitialCase(adj, fixed)}${tail}`;
+    });
+  }
+
   // Utterance-guarded folk homophones (strictly gated by railway domain hints!)
   if (/(остряк|стрелк|подушк|башмак|смаз|сух|выработк|сп(?=$|[^а-яё])|износ)/i.test(out)) {
     out = out.replace(
@@ -1435,9 +1764,9 @@ for (const entry of CANONICAL_DOMAIN_STEMS) {
 }
 
 // ============================================================================
-// LAYER 2.7: SPACE-INVARIANT PHONETIC PHRASE MATCHER (PREDICTS ASR RE-SEGMENTATIONS!)
+// LAYER 2.7: SPACE-INVARIANT PHONETIC PHRASE MATCHER (v3.4 — BANDED + INFLECTION-SAFE)
 // ============================================================================
-// Catches cross-word boundary shifts where iPhone/Google ASR splits or merges a
+// Catches cross-word boundary shifts where iPhone/Google offline keyboard ASR splits or merges a
 // railway phrase into everyday Russian words with the same spoken sounds/consonants:
 // e.g. "высоты курам нова рельса" -> "в стыке рамного рельса" (100% same consonants!)
 
@@ -1447,12 +1776,20 @@ function ruSpokenPhraseKey(raw: string): string {
     .replace(/[^а-яё]/g, '')
     // Spoken Russian genitive "-ого/-его" sounds like "-ова/-ева" ("рамного" == "рам нова"!)
     .replace(/([аоуыэяеёию])г([оа](?=$|[а-яё]))/g, '$1в$2')
+    // Fast-speech Russian consonant cluster reductions ("сердешник", "противошёрсный", "сч->ш")
+    .replace(/стн/g, 'сн')
+    .replace(/здн/g, 'зн')
+    .replace(/вств/g, 'ств')
+    .replace(/чн/g, 'шн')
+    .replace(/[сз]ч/g, 'ш')
+    .replace(/(?:ть?с|дс)/g, 'ц')
     .replace(/[ьъ]/g, '')
     .replace(/о/g, 'а')
     .replace(/[ёеяэы]/g, 'и')
     .replace(/ю/g, 'у')
     .replace(/щ/g, 'ш')
-    .replace(/й/g, 'и')
+    // Keep 'й' distinct as 'j' in phon key so "переводная" != "переводной"
+    .replace(/й/g, 'j')
     .replace(/б/g, 'п')
     .replace(/в/g, 'ф')
     .replace(/г/g, 'к')
@@ -1463,32 +1800,65 @@ function ruSpokenPhraseKey(raw: string): string {
 }
 
 function ruConsonantSkeleton(phoneticKey: string): string {
-  return phoneticKey.replace(/[аиу]/g, '').replace(/(.)\1+/g, '$1');
+  return phoneticKey.replace(/[аиуj]/g, '').replace(/(.)\1+/g, '$1');
 }
+
+function countPhonVowels(phoneticKey: string): number {
+  let c = 0;
+  for (let i = 0; i < phoneticKey.length; i += 1) {
+    const ch = phoneticKey[i];
+    if (ch === 'а' || ch === 'и' || ch === 'у') c += 1;
+  }
+  return c;
+}
+
+// Zero-allocation banded Ukkonen Levenshtein (O(m * (2k+1)))
+let levPrev = new Int16Array(128);
+let levCurr = new Int16Array(128);
 
 function fastLevenshtein(a: string, b: string, maxLimit: number): number {
   const m = a.length;
   const n = b.length;
   if (Math.abs(m - n) > maxLimit) return maxLimit + 1;
-  let prev = new Array<number>(n + 1);
-  let curr = new Array<number>(n + 1);
-  for (let j = 0; j <= n; j += 1) prev[j] = j;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (n + 1 > levPrev.length) {
+    const nextCap = Math.max(n + 16, levPrev.length * 2);
+    levPrev = new Int16Array(nextCap);
+    levCurr = new Int16Array(nextCap);
+  }
+  const INF = maxLimit + 2;
+  for (let j = 0; j <= Math.min(n, maxLimit); j += 1) levPrev[j] = j;
+
   for (let i = 1; i <= m; i += 1) {
-    curr[0] = i;
-    let rowMin = curr[0];
+    const jMin = Math.max(1, i - maxLimit);
+    const jMax = Math.min(n, i + maxLimit);
+    if (jMin === 1) {
+      levCurr[0] = i;
+    } else {
+      levCurr[jMin - 1] = INF;
+    }
+    if (jMax < n) {
+      levPrev[jMax + 1] = INF;
+    }
+
+    let rowMin = i <= maxLimit ? i : INF;
     const ca = a[i - 1];
-    for (let j = 1; j <= n; j += 1) {
+    for (let j = jMin; j <= jMax; j += 1) {
       const cost = ca === b[j - 1] ? 0 : 1;
-      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
-      curr[j] = val;
+      const del = j <= i - 1 + maxLimit ? levPrev[j] + 1 : INF;
+      const ins = j > jMin ? levCurr[j - 1] + 1 : i <= maxLimit ? levCurr[0] + 1 : INF;
+      const sub = levPrev[j - 1] + cost;
+      const val = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      levCurr[j] = val;
       if (val < rowMin) rowMin = val;
     }
     if (rowMin > maxLimit) return maxLimit + 1;
-    const tmp = prev;
-    prev = curr;
-    curr = tmp;
+    const tmp = levPrev;
+    levPrev = levCurr;
+    levCurr = tmp;
   }
-  return prev[n];
+  return levPrev[n];
 }
 
 interface PhoneticPhraseSpec {
@@ -1505,7 +1875,10 @@ interface PhoneticPhraseSpec {
 }
 
 interface CompiledPhoneticPhrase extends PhoneticPhraseSpec {
-  targets: Array<{ phon: string; cons: string }>;
+  canonicalWords: string[];
+  canonicalContentStems: string[];
+  utteranceAnchorRe: RegExp;
+  targets: Array<{ phon: string; cons: string; vowels: number }>;
 }
 
 const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
@@ -1544,6 +1917,28 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxConsDist: 2,
   },
   {
+    canonical: 'в корне левого остряка',
+    tag: 'в корне левого остряка',
+    spokenVariants: ['в корне левого остряка', 'корни левого остряка'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /(?:остряк|астряк|астрак|острик|стак|стряк|корн|карн)/i,
+    guardRe: /(?:правого|острие)/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'в корне правого остряка',
+    tag: 'в корне правого остряка',
+    spokenVariants: ['в корне правого остряка', 'корни правого остряка'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /(?:остряк|астряк|астрак|острик|стак|стряк|корн|карн)/i,
+    guardRe: /(?:левого|острие)/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
     canonical: 'в острие остряка',
     tag: 'в острие остряка',
     spokenVariants: ['в острие остряка'],
@@ -1577,15 +1972,166 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxConsDist: 1,
   },
   {
-    canonical: 'в усовике крестовины',
-    tag: 'в усовике крестовины',
-    spokenVariants: ['в усовике крестовины', 'в усовиках крестовины'],
+    canonical: 'в конце строжки остряка',
+    tag: 'в конце строжки остряка',
+    spokenVariants: ['в конце строжки остряка', 'в конце острожки остряка'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /(?:строжк|острожк|остряк|стак)/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'корневое крепление',
+    tag: 'корневое крепление',
+    spokenVariants: ['корневое крепление'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /креплен/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'корневой вкладыш',
+    tag: 'корневой вкладыш',
+    spokenVariants: ['корневой вкладыш'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:вкладыш|кладыш|кладез|корн|карн)/i,
+    guardRe: /контррельс|упорн|деревянн/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'понижение остряка',
+    tag: 'понижение остряка',
+    spokenVariants: ['понижение остряка'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:понижен|ниже|остряк|стак|стряк|австряк)/i,
+    guardRe: /левого|правого|неприлеган|отставан/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'шаг остряка',
+    tag: 'шаг остряка',
+    spokenVariants: ['шаг остряка'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /(?:ша[гхр]|остряк|стак|острик)/i,
+    guardRe: /левого|правого|износ|корн/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'межостряковая тяга',
+    tag: 'межостряковая тяга',
+    spokenVariants: ['межостряковая тяга', 'междуостряковая тяга'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /тяг/i,
+    guardRe: /тяги|тяге|тягу|тягой|рабоч|контрольн/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'подушки стрелочных башмаков',
+    tag: 'подушки стрелочных башмаков',
+    spokenVariants: ['подушки стрелочных башмаков'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /башмак|бошмак|подуш|душк/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'контррельсовый жёлоб',
+    tag: 'контррельсовый жёлоб',
+    spokenVariants: ['контррельсовый жёлоб', 'контррельсовый желоб'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:ж[её]лоб|жалоб|контр|контур)/i,
+    guardRe: /вкладыш|болт|настил/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'контррельсовый вкладыш',
+    tag: 'контррельсовый вкладыш',
+    spokenVariants: ['контррельсовый вкладыш'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:вкладыш|кладыш)/i,
+    guardRe: /корнев|упорн|деревянн/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'сердечник крестовины',
+    tag: 'сердечник крестовины',
+    spokenVariants: ['сердечник крестовины'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /(?:крестовин|кристовин|хрестовин|сердеч|сердеш|середич)/i,
+    guardRe: /усовик|горле|хвосте/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'в горле крестовины',
+    tag: 'в горле крестовины',
+    spokenVariants: ['в горле крестовины'],
     minWords: 2,
     maxWords: 4,
     anchorRe: /(?:крестовин|кристовин|хрестовин)/i,
-    guardRe: /(?:^усовик|горле|хвосте|сердечник|контррельс|под\s+крестовин|за\s+крестовин)/i,
-    maxPhonRatio: 0.23,
+    guardRe: /усовик|хвосте|сердечник|под\s+крестовин|за\s+крестовин/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'в хвосте крестовины',
+    tag: 'в хвосте крестовины',
+    spokenVariants: ['в хвосте крестовины'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:крестовин|кристовин|хрестовин)/i,
+    guardRe: /усовик|горле|сердечник|за\s+хвостом/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'в усовике крестовины',
+    tag: 'в усовике крестовины',
+    spokenVariants: ['в усовике крестовины'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /(?:крестовин|кристовин|хрестовин)/i,
+    guardRe: /(?:^усовик|усовиках|горле|хвосте|сердечник|контррельс|под\s+крестовин|за\s+крестовин)/i,
+    maxPhonRatio: 0.22,
     maxConsDist: 2,
+  },
+  {
+    canonical: 'упорная накладка',
+    tag: 'упорная накладка',
+    spokenVariants: ['упорная накладка'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /накладк/i,
+    guardRe: /стыков|переходн|четыр|шести/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'переводные брусья',
+    tag: 'переводные брусья',
+    spokenVariants: ['переводные брусья'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /брус/i,
+    guardRe: /мостов|отбойн|охранн|подферм/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
   },
   {
     canonical: 'лапки удержки',
@@ -1605,7 +2151,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 4,
     anchorRe: /проклад/i,
-    guardRe: /(?:^подрельсов|нашпальн|спальн)/i,
+    guardRe: /(?:^подрельсов|нашпальн|спальн|торцов|регулиров)/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1616,7 +2162,18 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 4,
     anchorRe: /проклад/i,
-    guardRe: /(?:^нашпальн|подрельс|рельс)/i,
+    guardRe: /(?:^нашпальн|подрельс|рельс|торцов|регулиров)/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'торцовая прокладка',
+    tag: 'торцовая прокладка',
+    spokenVariants: ['торцовая прокладка'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /проклад/i,
+    guardRe: /(?:подрельс|нашпальн|регулиров)/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1627,7 +2184,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 4,
     anchorRe: /(?:прилеган|остряк|стак|стряк)/i,
-    guardRe: /острожк|отставан/i,
+    guardRe: /острожк|отставан|левого|правого/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1642,13 +2199,195 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxConsDist: 2,
   },
   {
+    canonical: 'рельсовый стыковой соединитель',
+    tag: 'рельсовый стыковой соединитель',
+    spokenVariants: ['рельсовый стыковой соединитель'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /соединител/i,
+    guardRe: /электротяг|дроссел|штепсел/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'температурный зазор',
+    tag: 'температурный зазор',
+    spokenVariants: ['температурный зазор'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /(?:температур|зазор|дозор|забор)/i,
+    guardRe: /стыков|нулев|слит/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'разрядка напряжений',
+    tag: 'разрядка напряжений',
+    spokenVariants: ['разрядка напряжений'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /напряжен/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'клеммный болт',
+    tag: 'клеммный болт',
+    spokenVariants: ['клеммный болт'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /болт/i,
+    guardRe: /закладн|стыков|корнев|лапчат|упорн|высокопрочн|контррельс/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'закладной болт',
+    tag: 'закладной болт',
+    spokenVariants: ['закладной болт'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /болт/i,
+    guardRe: /клеммн|стыков|корнев|лапчат|упорн|высокопрочн|контррельс/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'лапчатые болты',
+    tag: 'лапчатые болты',
+    spokenVariants: ['лапчатые болты'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /болт/i,
+    guardRe: /клеммн|закладн|стыков|корнев|упорн|высокопрочн|контррельс/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'пружинная клемма',
+    tag: 'пружинная клемма',
+    spokenVariants: ['пружинная клемма'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /клем|клейм/i,
+    guardRe: /упруг/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'реборда подкладки',
+    tag: 'реборда подкладки',
+    spokenVariants: ['реборда подкладки'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /подклад|реборд|ребард|риборд/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'нарушение эпюры шпал',
+    tag: 'нарушение эпюры шпал',
+    spokenVariants: ['нарушение эпюры шпал', 'нарушение ипюры шпал'],
+    minWords: 3,
+    maxWords: 4,
+    anchorRe: /(?:нарушен|шпал|спал|пюр|эпюр|ипюр)/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'выплеск балласта',
+    tag: 'выплеск балласта',
+    spokenVariants: ['выплеск балласта'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /(?:балласт|баланс|выплеск|выпуск|выблеск)/i,
+    guardRe: /призм|корыт/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'плечо балластной призмы',
+    tag: 'плечо балластной призмы',
+    spokenVariants: ['плечо балластной призмы'],
+    minWords: 3,
+    maxWords: 4,
+    anchorRe: /призм/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'угон рельсовой плети',
+    tag: 'угон рельсовой плети',
+    spokenVariants: ['угон рельсовой плети'],
+    minWords: 3,
+    maxWords: 4,
+    anchorRe: /(?:плет|плит|рельсов)/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'наплыв металла',
+    tag: 'наплыв металла',
+    spokenVariants: ['наплыв металла'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /метал/i,
+    guardRe: /выкраш|отслоен|выкол/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'выкрашивание металла',
+    tag: 'выкрашивание металла',
+    spokenVariants: ['выкрашивание металла'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /метал/i,
+    guardRe: /наплыв|отслоен|выкол/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'седловина в стыке',
+    tag: 'седловина в стыке',
+    spokenVariants: ['седловина в стыке'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /(?:седл|сидл|стык|стекл)/i,
+    guardRe: /выплеск|просадк|зазор/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'волнообразный износ',
+    tag: 'волнообразный износ',
+    spokenVariants: ['волнообразный износ'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /износ/i,
+    guardRe: /боков|вертикальн|приведен|приведён/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
     canonical: 'шпальные ящики',
     tag: 'шпальные ящики',
-    spokenVariants: ['шпальные ящики', 'шпальных ящиков', 'шпальных ящиках'],
+    spokenVariants: ['шпальные ящики'],
     minWords: 2,
     maxWords: 3,
     anchorRe: /ящик/i,
-    maxPhonRatio: 0.22,
+    guardRe: /ящиков|ящиках|ящикам/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'шпальных ящиков',
+    tag: 'шпальные ящики',
+    spokenVariants: ['шпальных ящиков'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /ящиков/i,
+    maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
   {
@@ -1659,7 +2398,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxWords: 3,
     anchorRe: /столб|столик/i,
     guardRe: /пикетн/i,
-    maxPhonRatio: 0.22,
+    maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
   {
@@ -1670,7 +2409,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxWords: 3,
     anchorRe: /столб|столик/i,
     guardRe: /предельн/i,
-    maxPhonRatio: 0.22,
+    maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
   {
@@ -1681,7 +2420,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxWords: 4,
     anchorRe: /ш[оа]в|шв/i,
     guardRe: /шве|шва|шву|швы/i,
-    maxPhonRatio: 0.22,
+    maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
   {
@@ -1695,13 +2434,53 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     maxConsDist: 1,
   },
   {
+    canonical: 'шкафная стенка устоя',
+    tag: 'шкафная стенка устоя',
+    spokenVariants: ['шкафная стенка устоя'],
+    minWords: 3,
+    maxWords: 4,
+    anchorRe: /стенк|усто/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'оголовок водопропускной трубы',
+    tag: 'оголовок водопропускной трубы',
+    spokenVariants: ['оголовок водопропускной трубы'],
+    minWords: 3,
+    maxWords: 5,
+    anchorRe: /труб/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
+    canonical: 'балластное корыто',
+    tag: 'балластное корыто',
+    spokenVariants: ['балластное корыто'],
+    minWords: 2,
+    maxWords: 3,
+    anchorRe: /корыт/i,
+    maxPhonRatio: 0.2,
+    maxConsDist: 1,
+  },
+  {
+    canonical: 'гарнитура электропривода',
+    tag: 'гарнитура электропривода',
+    spokenVariants: ['гарнитура электропривода'],
+    minWords: 2,
+    maxWords: 4,
+    anchorRe: /привод/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
+  },
+  {
     canonical: 'остродефектный рельс',
     tag: 'остродефектный рельс',
     spokenVariants: ['остродефектный рельс'],
     minWords: 2,
     maxWords: 4,
     anchorRe: /рель?с/i,
-    guardRe: /рамн|уравнител|контр/i,
+    guardRe: /рамн|уравнител|контр|охранн/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1712,6 +2491,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 4,
     anchorRe: /настил/i,
+    guardRe: /переездн|тротуарн/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1722,7 +2502,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 4,
     anchorRe: /стык/i,
-    guardRe: /стыка|стыке|стыку|сварн|изол/i,
+    guardRe: /стыка|стыке|стыку|сварн|изол|алюмотермит/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1744,9 +2524,9 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 3,
     anchorRe: /крив/i,
-    guardRe: /кривой|кривую/i,
-    maxPhonRatio: 0.2,
-    maxConsDist: 1,
+    guardRe: /кривой|кривую|закрестовин/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
   },
   {
     canonical: 'переводной кривой',
@@ -1755,8 +2535,9 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 3,
     anchorRe: /кривой/i,
-    maxPhonRatio: 0.2,
-    maxConsDist: 1,
+    guardRe: /закрестовин/i,
+    maxPhonRatio: 0.22,
+    maxConsDist: 2,
   },
   {
     canonical: 'ширина колеи',
@@ -1765,7 +2546,7 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     minWords: 2,
     maxWords: 3,
     anchorRe: /(?:ширин|коле|коли)/i,
-    guardRe: /уширен|сужен/i,
+    guardRe: /уширен|сужен|перешивк/i,
     maxPhonRatio: 0.2,
     maxConsDist: 1,
   },
@@ -1778,18 +2559,66 @@ const PHONETIC_PHRASE_SPECS: PhoneticPhraseSpec[] = [
     anchorRe: /^по\s+/i,
     guardRe: /перегону|пути|стрелке|уровню|шаблону|пш|острожке/i,
     utteranceHintRe: /(?:шпал|установ|улож|разлож|сбит|нарушен|перегон|путь|пути|стрелк)/i,
-    maxPhonRatio: 0.28,
-    maxConsDist: 1,
+    maxPhonRatio: 0.26,
+    maxConsDist: 0,
   },
 ];
 
-const COMPILED_PHONETIC_PHRASES: CompiledPhoneticPhrase[] = PHONETIC_PHRASE_SPECS.map((spec) => ({
-  ...spec,
-  targets: spec.spokenVariants.map((v) => {
-    const phon = ruSpokenPhraseKey(v);
-    return { phon, cons: ruConsonantSkeleton(phon) };
-  }),
-}));
+function extractContentStems(words: string[]): string[] {
+  const stems: string[] = [];
+  for (const w of words) {
+    const low = w.toLowerCase();
+    if (low.length >= 4) {
+      let stem = splitRussianStem(low).stem;
+      // For short 4-char nouns ("тяга"/"тяги", "шпал"/"шпалы", "путь"/"пути"), strip 1-char case ending so inflections match
+      if (stem.length === 4 && /[аяиыуюеь]$/.test(stem)) {
+        stem = stem.slice(0, 3);
+      }
+      stems.push(stem);
+    }
+  }
+  return stems;
+}
+
+const COMPILED_PHONETIC_PHRASES: CompiledPhoneticPhrase[] = PHONETIC_PHRASE_SPECS.map((spec) => {
+  const canonicalWords = spec.canonical.split(/\s+/);
+  // Strip leading ^ from anchorRe so we can pre-filter specs across the whole utterance once
+  const src = spec.anchorRe.source.startsWith('^')
+    ? spec.anchorRe.source.slice(1)
+    : spec.anchorRe.source;
+  return {
+    ...spec,
+    canonicalWords,
+    canonicalContentStems: extractContentStems(canonicalWords),
+    utteranceAnchorRe: new RegExp(src, 'i'),
+    targets: spec.spokenVariants.map((v) => {
+      const phon = ruSpokenPhraseKey(v);
+      return { phon, cons: ruConsonantSkeleton(phon), vowels: countPhonVowels(phon) };
+    }),
+  };
+});
+
+const EXACT_CANONICAL_SET = new Set<string>(COMPILED_PHONETIC_PHRASES.map((s) => s.canonical));
+
+/**
+ * Returns true if the candidate window is ALREADY a valid grammatical inflection of `spec.canonical`
+ * (e.g. "трещина подферменной площадки", "замена остродефектного рельса", "на резинокордовом настиле")
+ * so Layer 2.7 NEVER flattens valid indirect cases back into nominative!
+ */
+function isAlreadyValidInflection(windowWords: string[], spec: CompiledPhoneticPhrase): boolean {
+  if (windowWords.length !== spec.canonicalWords.length) return false;
+  if (spec.canonicalContentStems.length === 0) return false;
+
+  const candStems = extractContentStems(windowWords);
+  if (candStems.length !== spec.canonicalContentStems.length) return false;
+
+  for (let i = 0; i < candStems.length; i += 1) {
+    if (candStems[i] !== spec.canonicalContentStems[i]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Space-invariant phonetic phrase repair (Layer 2.7).
@@ -1797,6 +2626,14 @@ const COMPILED_PHONETIC_PHRASES: CompiledPhoneticPhrase[] = PHONETIC_PHRASE_SPEC
  * and restores railway phrases whose spoken consonant skeleton + phonetics closely match a canonical phrase.
  */
 function applyPhoneticPhraseRepair(input: string, applied: Set<string>): string {
+  // Fast utterance-level pre-filter: skip specs whose anchor or hint cannot appear anywhere in input
+  const activeSpecs = COMPILED_PHONETIC_PHRASES.filter(
+    (s) =>
+      s.utteranceAnchorRe.test(input) &&
+      (!s.utteranceHintRe || s.utteranceHintRe.test(input))
+  );
+  if (activeSpecs.length === 0) return input;
+
   // Split into alternating word tokens and separator tokens so punctuation/newlines are preserved intact
   const parts = input.split(/([а-яёa-z]+)/gi).filter((p) => p.length > 0);
   if (parts.length < 3) return input;
@@ -1814,10 +2651,10 @@ function applyPhoneticPhraseRepair(input: string, applied: Set<string>): string 
   let wi = 0;
 
   while (wi < wordPartIndices.length) {
-    // Pass A: if an already-exact canonical phrase starts at `wi`, skip it intact so we NEVER
-    // swallow a trailing preposition ("лапки удержки в") or re-match a sub-window ("стыке рамного рельса")!
+    // Pass A: O(1) skip if an already-exact canonical phrase starts at `wi`
     let exactSpan = 0;
-    for (let winSize = Math.min(6, wordPartIndices.length - wi); winSize >= 2; winSize -= 1) {
+    const maxWin = Math.min(6, wordPartIndices.length - wi);
+    for (let winSize = maxWin; winSize >= 2; winSize -= 1) {
       const firstPartIdx = wordPartIndices[wi];
       const lastPartIdx = wordPartIndices[wi + winSize - 1];
       let cleanGap = true;
@@ -1829,7 +2666,7 @@ function applyPhoneticPhraseRepair(input: string, applied: Set<string>): string 
       }
       if (!cleanGap) continue;
       const windowLower = parts.slice(firstPartIdx, lastPartIdx + 1).join('').toLowerCase();
-      if (COMPILED_PHONETIC_PHRASES.some((s) => s.canonical === windowLower)) {
+      if (EXACT_CANONICAL_SET.has(windowLower)) {
         exactSpan = winSize;
         break;
       }
@@ -1839,21 +2676,22 @@ function applyPhoneticPhraseRepair(input: string, applied: Set<string>): string 
       continue;
     }
 
-    let matchedSpan = 0;
+    // Pass B: evaluate ALL valid windows [2..maxWin] and pick the highest-precision match
+    // (no blind greedy break, plus boundary-bloat guard so "по ширине колеи" never swallows "по"!)
+    let bestPhrase: CompiledPhoneticPhrase | null = null;
+    let bestSpan = 0;
+    let bestScore = Infinity;
 
-    // Pass B: try longest window first (6 down to 2)
-    for (let winSize = Math.min(6, wordPartIndices.length - wi); winSize >= 2; winSize -= 1) {
+    for (let winSize = maxWin; winSize >= 2; winSize -= 1) {
       const firstPartIdx = wordPartIndices[wi];
       const lastPartIdx = wordPartIndices[wi + winSize - 1];
 
-      // Never start with a conjunction ("и"/"а"/"но") or end with a dangling 1-letter preposition ("в"/"и"/"с"/"к"/"о"/"у")
       const firstWordLow = parts[firstPartIdx].toLowerCase();
       const lastWordLow = parts[lastPartIdx].toLowerCase();
       if (/^(?:и|а|но|или)$/.test(firstWordLow) || /^[вискоуа]$/.test(lastWordLow)) {
         continue;
       }
 
-      // Ensure ONLY horizontal spaces exist between words in this window (no punctuation, digits, or newlines!)
       let cleanGap = true;
       for (let p = firstPartIdx + 1; p < lastPartIdx; p += 1) {
         if (!/^[а-яё]+$/i.test(parts[p]) && !/^[ \t]+$/.test(parts[p])) {
@@ -1865,51 +2703,95 @@ function applyPhoneticPhraseRepair(input: string, applied: Set<string>): string 
 
       const windowText = parts.slice(firstPartIdx, lastPartIdx + 1).join('');
       const windowLower = windowText.toLowerCase();
+      const windowWords = windowLower.split(/[ \t]+/);
 
-      let bestPhrase: CompiledPhoneticPhrase | null = null;
-      let bestScore = Infinity;
+      let candPhon: string | null = null;
+      let candCons = '';
+      let candVowels = 0;
 
-      for (const spec of COMPILED_PHONETIC_PHRASES) {
+      for (const spec of activeSpecs) {
         if (winSize < spec.minWords || winSize > spec.maxWords) continue;
         if (windowLower === spec.canonical) continue;
         if (!spec.anchorRe.test(windowText)) continue;
         if (spec.guardRe && spec.guardRe.test(windowText)) continue;
-        if (spec.utteranceHintRe && !spec.utteranceHintRe.test(input)) continue;
+        if (isAlreadyValidInflection(windowWords, spec)) continue;
 
-        const candPhon = ruSpokenPhraseKey(windowText);
-        if (candPhon.length < 5) continue;
-        const candCons = ruConsonantSkeleton(candPhon);
+        // Lazy phonetic key computation ONCE per window across all specs
+        if (candPhon === null) {
+          candPhon = ruSpokenPhraseKey(windowText);
+          if (candPhon.length < 6) break;
+          candCons = ruConsonantSkeleton(candPhon);
+          candVowels = countPhonVowels(candPhon);
+        }
 
         for (const t of spec.targets) {
+          // Adaptive consonant threshold: short skeletons (<= 3 consonants like "ппр") require exact skeleton match
+          const effectiveMaxCons =
+            t.cons.length <= 3
+              ? 0
+              : t.cons.length <= 6
+                ? Math.min(spec.maxConsDist, 1)
+                : Math.min(spec.maxConsDist, 2);
+
+          // Check short consonant skeleton FIRST (rejects ~90% of non-matches fast)
+          if (Math.abs(candCons.length - t.cons.length) > effectiveMaxCons) continue;
+          const consDist = fastLevenshtein(candCons, t.cons, effectiveMaxCons);
+          if (consDist > effectiveMaxCons) continue;
+
+          // Prevent swallowing/dropping 2+ syllables
+          const maxVowelDiff = Math.max(2, Math.floor(t.vowels * 0.35));
+          if (Math.abs(candVowels - t.vowels) > maxVowelDiff) continue;
+
           const maxLen = Math.max(candPhon.length, t.phon.length);
           const maxPhonEdits = Math.max(1, Math.floor(maxLen * spec.maxPhonRatio));
           const phonDist = fastLevenshtein(candPhon, t.phon, maxPhonEdits);
           if (phonDist > maxPhonEdits) continue;
 
-          const consDist = fastLevenshtein(candCons, t.cons, spec.maxConsDist);
-          if (consDist > spec.maxConsDist) continue;
+          // Boundary-bloat guard: if window has MORE words than canonical, reject if trimming first or last word is just as good or better!
+          if (winSize > spec.canonicalWords.length) {
+            const trimFirst = windowWords.slice(1).join(' ');
+            const trimLast = windowWords.slice(0, -1).join(' ');
+            const tfPhon = ruSpokenPhraseKey(trimFirst);
+            const tlPhon = ruSpokenPhraseKey(trimLast);
+            const tfCons = ruConsonantSkeleton(tfPhon);
+            const tlCons = ruConsonantSkeleton(tlPhon);
+            const tfConsDist = fastLevenshtein(tfCons, t.cons, effectiveMaxCons);
+            const tlConsDist = fastLevenshtein(tlCons, t.cons, effectiveMaxCons);
+            if (
+              (tfConsDist <= consDist && fastLevenshtein(tfPhon, t.phon, maxPhonEdits) <= phonDist) ||
+              (tlConsDist <= consDist && fastLevenshtein(tlPhon, t.phon, maxPhonEdits) <= phonDist)
+            ) {
+              continue;
+            }
+          }
 
-          const combinedScore = consDist * 2 + phonDist / maxLen;
+          const combinedScore =
+            consDist * 3.0 +
+            (phonDist / maxLen) * 2.0 -
+            Math.min(spec.canonicalWords.length, 5) * 0.12;
           if (combinedScore < bestScore) {
             bestScore = combinedScore;
             bestPhrase = spec;
+            bestSpan = winSize;
           }
         }
       }
-
-      if (bestPhrase) {
-        const replacement = preserveInitialCase(windowText, bestPhrase.canonical);
-        result[firstPartIdx] = replacement;
-        for (let p = firstPartIdx + 1; p <= lastPartIdx; p += 1) {
-          result[p] = '';
-        }
-        applied.add(bestPhrase.tag);
-        matchedSpan = winSize;
-        break;
-      }
     }
 
-    wi += matchedSpan > 0 ? matchedSpan : 1;
+    if (bestPhrase && bestSpan > 0) {
+      const firstPartIdx = wordPartIndices[wi];
+      const lastPartIdx = wordPartIndices[wi + bestSpan - 1];
+      const windowText = parts.slice(firstPartIdx, lastPartIdx + 1).join('');
+      const replacement = preserveInitialCase(windowText, bestPhrase.canonical);
+      result[firstPartIdx] = replacement;
+      for (let p = firstPartIdx + 1; p <= lastPartIdx; p += 1) {
+        result[p] = '';
+      }
+      applied.add(bestPhrase.tag);
+      wi += bestSpan;
+    } else {
+      wi += 1;
+    }
   }
 
   return result.join('');
@@ -2247,16 +3129,16 @@ const AFTER_KEYWORD_RE = new RegExp(
 );
 
 const FROG_MAP: Array<[RegExp, string]> = [
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+двадцати\s+двум|одна\s+двадцать\s+вторая|1\s+к\s+22)(?=$|[^а-яёa-z0-9])/gi, '1/22'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+восемнадцати|одна\s+восемнадцатая|1\s+к\s+18)(?=$|[^а-яёa-z0-9])/gi, '1/18'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+тринадцати|одна\s+тринадцатая|1\s+к\s+13)(?=$|[^а-яёa-z0-9])/gi, '1/13'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+одиннадцати|одна\s+одиннадцатая|1\s+к\s+11)(?=$|[^а-яёa-z0-9])/gi, '1/11'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+девяти|одна\s+девятая|1\s+к\s+9)(?=$|[^а-яёa-z0-9])/gi, '1/9'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+восьми|одна\s+восьмая|1\s+к\s+8)(?=$|[^а-яёa-z0-9])/gi, '1/8'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+семи|одна\s+седьмая|1\s+к\s+7)(?=$|[^а-яёa-z0-9])/gi, '1/7'],
-  [/(^|[^а-яёa-z0-9])(один\s+к\s+шести|одна\s+шестая|1\s+к\s+6)(?=$|[^а-яёa-z0-9])/gi, '1/6'],
-  [/(^|[^а-яёa-z0-9])(два\s+к\s+девяти|2\s+к\s+9)(?=$|[^а-яёa-z0-9])/gi, '2/9'],
-  [/(^|[^а-яёa-z0-9])(два\s+к\s+одиннадцати|2\s+к\s+11)(?=$|[^а-яёa-z0-9])/gi, '2/11'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+двадцати\s+двум|одн(?:а|ой|у)\s+двадцать\s+втор(?:ая|ой|ую)|1\s+(?:к|дробь)\s+22(?:-?ти)?|1\s*\/\s*22)(?=$|[^а-яёa-z0-9])/gi, '1/22'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+восемнадцати|одн(?:а|ой|у)\s+восемнадцат(?:ая|ой|ую)|1\s+(?:к|дробь)\s+18(?:-?ти)?|1\s*\/\s*18)(?=$|[^а-яёa-z0-9])/gi, '1/18'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+тринадцати|одн(?:а|ой|у)\s+тринадцат(?:ая|ой|ую)|1\s+(?:к|дробь)\s+13(?:-?ти)?|1\s*\/\s*13)(?=$|[^а-яёa-z0-9])/gi, '1/13'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+одиннадцати|одн(?:а|ой|у)\s+одиннадцат(?:ая|ой|ую)|1\s+(?:к|дробь)\s+11(?:-?ти)?|1\s*\/\s*11)(?=$|[^а-яёa-z0-9])/gi, '1/11'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+девяти|одн(?:а|ой|у)\s+девят(?:ая|ой|ую)|1\s+(?:к|дробь)\s+9(?:-?ти)?|1\s*\/\s*9)(?=$|[^а-яёa-z0-9])/gi, '1/9'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+восьми|одн(?:а|ой|у)\s+восьм(?:ая|ой|ую)|1\s+(?:к|дробь)\s+8(?:-?ти)?|1\s*\/\s*8)(?=$|[^а-яёa-z0-9])/gi, '1/8'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+семи|одн(?:а|ой|у)\s+седьм(?:ая|ой|ую)|1\s+(?:к|дробь)\s+7(?:-?ти)?|1\s*\/\s*7)(?=$|[^а-яёa-z0-9])/gi, '1/7'],
+  [/(^|[^а-яёa-z0-9])(один\s+(?:к|дробь)\s+шести|одн(?:а|ой|у)\s+шест(?:ая|ой|ую)|1\s+(?:к|дробь)\s+6(?:-?ти)?|1\s*\/\s*6)(?=$|[^а-яёa-z0-9])/gi, '1/6'],
+  [/(^|[^а-яёa-z0-9])(два\s+(?:к|дробь)\s+девяти|2\s+(?:к|дробь)\s+9(?:-?ти)?|2\s*\/\s*9)(?=$|[^а-яёa-z0-9])/gi, '2/9'],
+  [/(^|[^а-яёa-z0-9])(два\s+(?:к|дробь)\s+одиннадцати|2\s+(?:к|дробь)\s+11(?:-?ти)?|2\s*\/\s*11)(?=$|[^а-яёa-z0-9])/gi, '2/11'],
 ];
 
 const SINGLE_DIGIT_WORDS: Record<string, number> = {
@@ -2286,6 +3168,87 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
       return `${p1}${val}`;
     });
   }
+
+  // Context-gated frog grades from keyboard dictation ("марка 1 11", "марки 1-9", "марка 1:9", "марка 1 на 11")
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])((?:марк[аиеу](?:\s+крестовин[ые]?)?|крестовин[аеуы]|перевод[а-яё]*\s+марк[аиеу])\s+)0?1[\s:-]+(6|7|8|9|11|13|18|22)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, anchor: string, denom: string) => {
+      applied.add(`1/${denom}`);
+      return `${p1}${anchor}1/${denom}`;
+    }
+  );
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])((?:марк[аиеу](?:\s+крестовин[ые]?)?|крестовин[аеуы])\s+)(?:1|один)\s+на\s+(9|11|девять|одиннадцать)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, anchor: string, dRaw: string) => {
+      const denom = /9|девят/i.test(dRaw) ? '9' : '11';
+      applied.add(`1/${denom}`);
+      return `${p1}${anchor}1/${denom}`;
+    }
+  );
+
+  // v3.4.0: Spaced / clock-time 4-digit track gauge & frog measurements from iOS/Gboard
+  // ("ширина колеи 15 40", "шаблон 15:38", "промер 14 72", "колея 1 540 мм", "по шаблону пятнадцать сорок")
+  const GAUGE_ANCHOR =
+    '(?:шаблон[а-яё]*|ширин[а-яё]*\\s+коле[яеию]|коле[яеию]|уширени[а-яё]*|сужени[а-яё]*|промер[а-яё]*|контррельс[а-яё]*|пшв?|ординат[а-яё]*|сердечник[а-яё]*|усовик[а-яё]*)';
+  out = out.replace(
+    new RegExp(
+      `(^|[^а-яёa-z0-9])(${GAUGE_ANCHOR}\\s+)(15|14)[\\s:]+([0-5]\\d|7\\d|8\\d)(?=$|[^а-яёa-z0-9])`,
+      'gi'
+    ),
+    (match, p1: string, anchor: string, hi: string, lo: string) => {
+      const joined = `${hi}${lo}`;
+      const num = Number(joined);
+      if (!((num >= 1500 && num <= 1560) || (num >= 1430 && num <= 1489))) return match;
+      applied.add(joined);
+      return `${p1}${anchor}${joined}`;
+    }
+  );
+  // Thousand-space separator in measurements ("1 540 мм", "1 520 мм", "1 472 мм")
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])1\s+(\d{3})(?=\s*(?:мм|миллиметр|км|километр|м(?=$|[^а-яё])))/gi,
+    (_m, p1: string, tail3: string) => {
+      applied.add(`1${tail3}`);
+      return `${p1}1${tail3}`;
+    }
+  );
+  // Spoken 2-part gauge ("по шаблону пятнадцать сорок" -> "по шаблону 1540")
+  out = out.replace(
+    new RegExp(
+      `(^|[^а-яёa-z0-9])(${GAUGE_ANCHOR}\\s+)(пятнадцать|четырнадцать)\\s+(двадцать|тридцать|сорок|пятьдесят|семьдесят|восемьдесят)(?:\\s+(один|два|три|четыре|пять|шесть|семь|восемь|девять))?(?=$|[^а-яёa-z0-9])`,
+      'gi'
+    ),
+    (_m, p1: string, anchor: string, hiW: string, tensW: string, unitW: string | undefined) => {
+      const hi = hiW.toLowerCase() === 'пятнадцать' ? '15' : '14';
+      const tensVal = parseSpokenRussianNumber(unitW ? `${tensW} ${unitW}` : tensW);
+      if (tensVal === null) return _m;
+      const joined = `${hi}${String(tensVal).padStart(2, '0')}`;
+      applied.add(joined);
+      return `${p1}${anchor}${joined}`;
+    }
+  );
+
+  // "плюс минус N" -> "±N"
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])плюс\s+минус\s+(\d+(?:[.,]\d+)?)/gi,
+    (_m, p1: string, num: string) => {
+      applied.add(`±${num}`);
+      return `${p1}±${num}`;
+    }
+  );
+
+  // "полмиллиметра" / "полсантиметра" / "полметра" -> "0,5 мм / см / м"
+  out = out.replace(/(^|[^а-яёa-z0-9])полмиллиметра(?=$|[^а-яёa-z0-9])/gi, (_m, p1: string) => {
+    applied.add('0,5 мм');
+    return `${p1}0,5 мм`;
+  });
+  out = out.replace(/(^|[^а-яёa-z0-9])полсантиметра(?=$|[^а-яёa-z0-9])/gi, (_m, p1: string) => {
+    applied.add('0,5 см');
+    return `${p1}0,5 см`;
+  });
+  out = out.replace(/(^|[^а-яёa-z0-9])полметра(?=$|[^а-яёa-z0-9])/gi, (_m, p1: string) => {
+    applied.add('0,5 м');
+    return `${p1}0,5 м`;
+  });
 
   // Signals & traffic lights: сигнал / светофор Н-3, М8, Ч, Ч-2, ЧМ-2, НМ-1
   out = out.replace(
@@ -2321,11 +3284,20 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
     }
   );
 
+  const normSign = (s?: string): string => {
+    if (!s) return '';
+    const low = s.trim().toLowerCase();
+    if (low === 'плюс' || low === '+') return '+';
+    if (low === 'минус' || low === '-') return '-';
+    return '';
+  };
+
   // Spoken decimals & fractions (BEFORE integer BEFORE_UNIT_RE / AFTER_KEYWORD_RE!)
-  // 1. "полтора миллиметра / сантиметра / метра / километра" -> "1,5 мм / см / м / км"
+  // 1. "(плюс/минус/+-) полтора миллиметра / сантиметра / метра / километра" -> "[+-]1,5 мм / см / м / км"
   out = out.replace(
-    /(^|[^а-яёa-z0-9])полтор[аы]\s+(миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|километр[а-яё]*|км|погонн[а-яё]*\s+метр[а-яё]*|метр[а-яё]*)(?=$|[^а-яёa-z0-9])/gi,
-    (_m, p1: string, unit: string) => {
+    /(^|[^а-яёa-z0-9])(?:(плюс|минус|[+-])\s*)?полтор[аы]\s+(миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|километр[а-яё]*|км|погонн[а-яё]*\s+метр[а-яё]*|метр[а-яё]*)(?=$|[^а-яёa-z0-9])/gi,
+    (_m, p1: string, signRaw: string | undefined, unit: string) => {
+      const sign = normSign(signRaw);
       const u = unit.toLowerCase();
       const shortU = u.startsWith('милли') || u === 'мм'
         ? 'мм'
@@ -2336,27 +3308,29 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
             : u.startsWith('погон')
               ? 'п.м.'
               : 'м';
-      applied.add(`1,5 ${shortU}`);
-      return `${p1}1,5 ${shortU}`;
+      applied.add(`${sign}1,5 ${shortU}`);
+      return `${p1}${sign}1,5 ${shortU}`;
     }
   );
-  // "понижение остряка полтора" -> "понижение остряка 1,5 мм"
+  // "понижение остряка полтора" / "уровень минус полтора" -> "... -1,5 мм"
   out = out.replace(
-    new RegExp(`(^|[^а-яёa-z0-9])(${DEFECT_QUALIFIER_GROUP})\\s+полтор[аы]${NON_MM_FOLLOW_GUARD}(?=$|[^а-яёa-z0-9])`, 'gi'),
-    (_m, p1: string, kw: string) => {
-      applied.add('1,5 мм');
-      return `${p1}${kw} 1,5 мм`;
+    new RegExp(`(^|[^а-яёa-z0-9])(${DEFECT_QUALIFIER_GROUP})\\s+(?:(плюс|минус|[+-])\\s*)?полтор[аы]${NON_MM_FOLLOW_GUARD}(?=$|[^а-яёa-z0-9])`, 'gi'),
+    (_m, p1: string, kw: string, signRaw: string | undefined) => {
+      const sign = normSign(signRaw);
+      applied.add(`${sign}1,5 мм`);
+      return `${p1}${kw} ${sign}1,5 мм`;
     }
   );
-  // 2. "X с половиной <unit>" or "<defect> X с половиной" -> "X,5 <unit|мм>"
+  // 2. "[+-]X с половиной/половины <unit>" or "<defect> [+-]X с половиной/половины" -> "[+-]X,5 <unit|мм>"
   out = out.replace(
     new RegExp(
-      `(^|[^а-яёa-z0-9])(\\d{1,2}|${SPOKEN_NUM_SEQ})\\s+с\\s+половиной\\s+(миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|километр[а-яё]*|км|погонн[а-яё]*\\s+метр[а-яё]*|метр[а-яё]*)(?=$|[^а-яёa-z0-9])`,
+      `(^|[^а-яёa-z0-9])(?:(плюс|минус|[+-])\\s*)?(\\d{1,2}|${SPOKEN_NUM_SEQ})\\s+с\\s+половин(?:ой|ы)\\s+(миллиметр[а-яё]*|мм|сантиметр[а-яё]*|см|километр[а-яё]*|км|погонн[а-яё]*\\s+метр[а-яё]*|метр[а-яё]*)(?=$|[^а-яёa-z0-9])`,
       'gi'
     ),
-    (match, p1: string, numRaw: string, unit: string) => {
+    (match, p1: string, signRaw: string | undefined, numRaw: string, unit: string) => {
       const n = parseDigitOrSpoken(numRaw);
       if (n === null || n > 99) return match;
+      const sign = normSign(signRaw);
       const u = unit.toLowerCase();
       const shortU = u.startsWith('милли') || u === 'мм'
         ? 'мм'
@@ -2367,43 +3341,67 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
             : u.startsWith('погон')
               ? 'п.м.'
               : 'м';
-      applied.add(`${n},5 ${shortU}`);
-      return `${p1}${n},5 ${shortU}`;
+      applied.add(`${sign}${n},5 ${shortU}`);
+      return `${p1}${sign}${n},5 ${shortU}`;
     }
   );
   out = out.replace(
     new RegExp(
-      `(^|[^а-яёa-z0-9])(${DEFECT_QUALIFIER_GROUP})\\s+(\\d{1,2}|${SPOKEN_NUM_SEQ})\\s+с\\s+половиной${NON_MM_FOLLOW_GUARD}(?=$|[^а-яёa-z0-9])`,
+      `(^|[^а-яёa-z0-9])(${DEFECT_QUALIFIER_GROUP})\\s+(?:(плюс|минус|[+-])\\s*)?(\\d{1,2}|${SPOKEN_NUM_SEQ})\\s+с\\s+половин(?:ой|ы)${NON_MM_FOLLOW_GUARD}(?=$|[^а-яёa-z0-9])`,
       'gi'
     ),
-    (match, p1: string, kw: string, numRaw: string) => {
+    (match, p1: string, kw: string, signRaw: string | undefined, numRaw: string) => {
       const n = parseDigitOrSpoken(numRaw);
       if (n === null || n > 99) return match;
-      applied.add(`${n},5 мм`);
-      return `${p1}${kw} ${n},5 мм`;
+      const sign = normSign(signRaw);
+      applied.add(`${sign}${n},5 мм`);
+      return `${p1}${kw} ${sign}${n},5 мм`;
     }
   );
-  // 2.5. Rail defect codes (НТД/ЦП) with dot BEFORE decimal comma rules:
-  //      "код двадцать один точка один" -> "код 21.1", "код 30 гэ точка 1" -> "код 30Г.1", "код 30 в точка 2" -> "код 30В.2"
-  out = out.replace(
-    new RegExp(
-      `(^|[^а-яёa-z0-9])((?:код[а-яё]*|дефект[а-яё]*|одр|др|расслоени[а-яё]*)\\s+)(\\d{2}|${SPOKEN_NUM_SEQ})(?:\\s*(вэ|гэ|в|г))?\\s*(?:точка|\\.)\\s*(${SINGLE_DIGIT_GROUP})(?=$|[^а-яёa-z0-9])`,
-      'gi'
-    ),
-    (match, p1: string, anchor: string, codeRaw: string, letRaw: string | undefined, subRaw: string) => {
-      const codeVal = parseDigitOrSpoken(codeRaw);
-      const subVal = parseDigitOrSpoken(subRaw);
-      if (codeVal === null || codeVal < 10 || codeVal > 99 || subVal === null) return match;
-      const letter = letRaw
-        ? letRaw.toLowerCase().startsWith('г')
-          ? 'Г'
-          : 'В'
-        : '';
-      const formatted = `${codeVal}${letter}.${subVal}`;
-      applied.add(formatted);
-      return `${p1}${anchor}${formatted}`;
-    }
-  );
+  // 2.5. Rail defect codes (НТД/ЦП) with dot, comma, spaced dot, OR space ("код 21 1", "код 30Г 1", "дефект 53. 1", "ОДР 30В, 2")
+  const normalizeDefectCodes = (s: string): string => {
+    let r = s.replace(
+      new RegExp(
+        `(^|[^а-яёa-z0-9])((?:код[а-яё]*|дефект[а-яё]*|одр|др|расслоени[а-яё]*)\\s+)(\\d{2}|${SPOKEN_NUM_SEQ})(?:\\s*(вэ|гэ|в|г))?\\s*(?:точка|[.,])\\s*(${SINGLE_DIGIT_GROUP})(?=$|[^а-яёa-z0-9])`,
+        'gi'
+      ),
+      (match, p1: string, anchor: string, codeRaw: string, letRaw: string | undefined, subRaw: string) => {
+        const codeVal = parseDigitOrSpoken(codeRaw);
+        const subVal = parseDigitOrSpoken(subRaw);
+        if (codeVal === null || codeVal < 10 || codeVal > 99 || subVal === null || subVal > 3) return match;
+        const letter = letRaw
+          ? letRaw.toLowerCase().startsWith('г')
+            ? 'Г'
+            : 'В'
+          : '';
+        const formatted = `${codeVal}${letter}.${subVal}`;
+        applied.add(formatted);
+        return `${p1}${anchor}${formatted}`;
+      }
+    );
+    // Space-separated defect code ("код 21 1", "код 30Г 1", "ОДР 30 в 2", "код двадцать один один")
+    r = r.replace(
+      new RegExp(
+        `(^|[^а-яёa-z0-9])((?:код[а-яё]*|дефект[а-яё]*|одр|др|расслоени[а-яё]*)\\s+)(\\d{2}|${SPOKEN_NUM_SEQ})(?:\\s*(вэ|гэ|в|г))?\\s+([1-3]|один|два|три)(?!\\s*(?:-[а-яё]|мм|см|м(?=$|[^а-яё])|км|шт|п\\.м\\.|пут[ьи]|стрелк|шпал|брус|болт|пк|пикет|звен|зв|степен))(?=$|[^а-яёa-z0-9])`,
+        'gi'
+      ),
+      (match, p1: string, anchor: string, codeRaw: string, letRaw: string | undefined, subRaw: string) => {
+        const codeVal = parseDigitOrSpoken(codeRaw);
+        const subVal = parseDigitOrSpoken(subRaw);
+        if (codeVal === null || codeVal < 10 || codeVal > 99 || subVal === null || subVal > 3) return match;
+        const letter = letRaw
+          ? letRaw.toLowerCase().startsWith('г')
+            ? 'Г'
+            : 'В'
+          : '';
+        const formatted = `${codeVal}${letter}.${subVal}`;
+        applied.add(formatted);
+        return `${p1}${anchor}${formatted}`;
+      }
+    );
+    return r;
+  };
+  out = normalizeDefectCodes(out);
   // 3. "X запятая/точка Y" and "X целых Y десятых" -> "X,Y"
   out = out.replace(
     new RegExp(
@@ -2590,6 +3588,9 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
     return `${prefix}${kw} ${parsed}`;
   });
 
+  // Second pass on defect codes AFTER AFTER_KEYWORD_RE (catches spoken "код двадцать один один" -> "код 21 1" -> "код 21.1")
+  out = normalizeDefectCodes(out);
+
   // Spoken range second number after dash: "ПК8 — десять" -> "ПК8-10", "10 — шестнадцать" -> "10-16"
   out = out.replace(
     new RegExp(`(ПК\\d+|\\d+)\\s*[—–-]\\s*(${SPOKEN_NUM_SEQ})(?=$|[^а-яёa-z0-9])`, 'gi'),
@@ -2610,13 +3611,49 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
     }
   );
 
-  // iPhone ASR formats spoken timber/track length "пять ноль пять метра" / "четыре семьдесят пять метра" as clock time "05:05 метра" -> "5,05 м"
+  // iPhone/Gboard clock-time lengths: "05:05 метра" / "02:50 м" / "брус длиной 05:05" -> "5,05 м" / "2,50 м"
+  // Case 1: explicit length unit right after HH:MM (even without left anchor; guards against "в 05:05 м.")
   out = out.replace(
-    /(^|[^а-яёa-z0-9])((?:длин(?:а|ы|е|у|ой|ою)|ширин(?:а|ы|е|у|ой|ою)|высот(?:а|ы|е|у|ой|ою)|глубин(?:а|ы|е|у|ой|ою)|протяж[её]нност[ьию]|брус[а-яё]*)\s+)0?(\d{1,2}):(\d{2})\s*(?:метр[а-яё]*|м(?=$|[^а-яё]))(?=$|[^а-яёa-z0-9])/gi,
-    (_m, p1: string, anchor: string, whole: string, frac: string) => {
+    /(^|[^а-яёa-z0-9])0?(\d{1,2}):(\d{2})\s*(метр[а-яё]*|м(?=$|[^а-яё])|сантиметр[а-яё]*|см|миллиметр[а-яё]*|мм|погонн[а-яё]*\s+метр[а-яё]*|п\.м\.)(?=$|[^а-яёa-z0-9])/gi,
+    (match, p1: string, whole: string, frac: string, unit: string, offset: number, full: string) => {
+      const u = unit.toLowerCase();
+      if (u === 'м') {
+        const leftCtx = full.slice(Math.max(0, offset - 6), offset + p1.length);
+        if (/(?:^|\s)в\s+$/i.test(leftCtx)) return match;
+      }
       const cleanWhole = String(Number(whole));
-      applied.add(`${cleanWhole},${frac} м`);
-      return `${p1}${anchor}${cleanWhole},${frac} м`;
+      const shortU = u.startsWith('милли') || u === 'мм'
+        ? 'мм'
+        : u.startsWith('санти') || u === 'см'
+          ? 'см'
+          : u.startsWith('погон') || u === 'п.м.'
+            ? 'п.м.'
+            : 'м';
+      applied.add(`${cleanWhole},${frac} ${shortU}`);
+      return `${p1}${cleanWhole},${frac} ${shortU}`;
+    }
+  );
+  // Case 2: dimensional anchor on left even without unit ("брус длиной 05:05" -> "брус длиной 5,05 м")
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])((?:длин(?:а|ы|е|у|ой|ою)|ширин(?:а|ы|е|у|ой|ою)|высот(?:а|ы|е|у|ой|ою)|глубин(?:а|ы|е|у|ой|ою)|протяж[её]нност[ьию]|расстояни[а-яё]*|брус[а-яё]*)\s+)0?(\d{1,2}):(\d{2})(?!\s*(?:м|см|мм))(?=$|[^а-яёa-z0-9])/gi,
+    (match, p1: string, anchor: string, whole: string, frac: string) => {
+      const wNum = Number(whole);
+      if (wNum === 14 || wNum === 15) return match; // gauge values handled above
+      applied.add(`${wNum},${frac} м`);
+      return `${p1}${anchor}${wNum},${frac} м`;
+    }
+  );
+
+  // Decimal dot -> comma before explicit units ("7.5 мм" -> "7,5 мм"), strictly skipping defect codes
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])([+-]?\d{1,3})\.(\d{1,2})(?=\s*(?:мм|см|м(?=$|[^а-яё])|км|п\.м\.|миллиметр|сантиметр|метр))/gi,
+    (match, p1: string, intPart: string, fracPart: string, offset: number, full: string) => {
+      const leftCtx = full.slice(Math.max(0, offset - 20), offset + p1.length);
+      if (/(?:код[а-яё]*|дефект[а-яё]*|одр|др|пункт[а-яё]*|п\.)\s+$/i.test(leftCtx)) {
+        return match;
+      }
+      applied.add(`${intPart},${fracPart}`);
+      return `${p1}${intPart},${fracPart}`;
     }
   );
 
@@ -2720,6 +3757,14 @@ function normalizeRailwayNumbersAndUnits(input: string, applied: Set<string>): s
     applied.add(`-${num}`);
     return `${p1}-${num}`;
   });
+  // Collapse spaced signs from keyboard ("уровень + 20" -> "уровень +20", "уровень - 5" -> "уровень -5", never ranges "10 - 15"!)
+  out = out.replace(
+    /(^|[^а-яёa-z0-9])((?:уров(?:ен[ь]?|н[яюе][а-яё]*)|перекос[а-яё]*|возвышени[а-яё]*|отклонени[а-яё]*|рихтовк[а-яё]*|уширени[а-яё]*|сужени[а-яё]*|температур[а-яё]*|по\s+пшв?)\s+)([+-])\s+(\d+(?:[.,]\d+)?)/gi,
+    (_m, p1: string, anchor: string, sign: string, num: string) => {
+      applied.add(`${sign}${num}`);
+      return `${p1}${anchor}${sign}${num}`;
+    }
+  );
   out = out.replace(/(^|[^а-яёa-z0-9])(?:номер|№)\s+(\d+)/gi, (_, p1: string, num: string) => {
     applied.add(`№${num}`);
     return `${p1}№${num}`;
@@ -2821,8 +3866,11 @@ export function applyRailwayCorrection(
     return { text: rawText, changesCount: 0, appliedTerms: [] };
   }
 
-  let text = rawText;
+  let text = normalizeKeyboardUnicode(rawText);
   const applied = new Set<string>();
+
+  // 0.5. Keyboard stutter, false-start & immediate duplicate cleanup ("В ОСТ В острие..." -> "В острие...")
+  text = cleanKeyboardStuttersAndDuplicates(text, applied);
 
   // 1. Morphological stem rules (inflection-preserving)
   text = applyMorphologicalStemRules(text, applied);
@@ -2847,11 +3895,15 @@ export function applyRailwayCorrection(
   // 2.5. Context-gated anchor collocation + phonetic matching ("износ астрака" -> "износ остряка")
   text = applyAnchorContextRepair(text, applied);
 
-  // 3. Phonetic fuzzy stem repair (catches unforeseen Whisper typos)
+  // 3. Phonetic fuzzy stem repair (catches unforeseen keyboard/ASR typos)
   text = applyPhoneticFuzzyRepair(text, applied);
 
   // 4. Railway numbers, gauges, clusters, and units normalization
   text = normalizeRailwayNumbersAndUnits(text, applied);
+
+  // 5. Keyboard pause-period merge & mid-sentence capitalization hygiene (preserving "Там же", objects & acronyms)
+  text = cleanKeyboardPausePeriods(text, applied);
+  text = cleanMidSentenceCapitals(text, 'conservative', applied);
 
   text = text
     .replace(/[ \t]{2,}/g, ' ')

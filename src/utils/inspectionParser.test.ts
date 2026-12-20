@@ -597,7 +597,7 @@ describe('inspectionParser', () => {
       true
     );
     expect(s5[0].objectName).toBe('2-й главный путь');
-    expect(s5[0].remarkText).toBe('220 км ПК3 — Куст из 5 негодных деревянных шпал');
+    expect(s5[0].remarkText).toBe('220 км ПК3 — куст из 5 негодных деревянных шпал');
 
     // 5. Exact iPhone ASR screenshot lines 3 & 4: mid-sentence stray capitalization cleaned, valid phrases untouched
     const s3 = parseDictationToSegments(

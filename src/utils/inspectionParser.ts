@@ -9,6 +9,7 @@ import {
   updateRemarkWithGrace,
 } from '../storage/db';
 import { applyRailwayCorrection } from './railwayCorrector';
+import { cleanMidSentenceCapitals } from './keyboardHygiene';
 
 /** Internal pause boundary sentinel used by the parser when segments have explicit pause boundaries. */
 export const PAUSE_BOUNDARY_MARKER = '\u241e';
@@ -380,13 +381,11 @@ function normalizeSpeedMentions(text: string): string {
 
 const ABBREV_BEFORE_DOT_RE = /(?:^|\.)(?:шт|км|мм|см|м|ст|зв|огр|п\.м|ж\.д|т\.д|т\.п|руб|год|ул)$/i;
 
-const COMMON_MID_SENTENCE_CAP_WORDS_RE =
-  /([а-яё0-9]\s+)(Соединитель[а-яё]*|Мусор[а-яё]*|Уровень|Ширин[а-яё]*|Смещени[а-яё]*|Куст[а-яё]*|Просадк[а-яё]*|Перекос[а-яё]*|Уширени[а-яё]*|Сужени[а-яё]*|Выплеск[а-яё]*|Ослаблен[а-яё]*|Отсутств[а-яё]*|Убрать|Установить|Закрепить|Заменить|Очистить|Вырубить|Подбить|Перешить|Выправить|Проверить|Записать)(?=$|[^а-яё])/g;
-
 /**
  * Cleans punctuation artifacts and ensures proper sentence capitalization
  * without falsely capitalizing after railway abbreviations (шт., п.м., ст., зв., т.д.).
- * Also lowercases common railway/defect words randomly capitalized mid-sentence by Apple iOS ASR.
+ * Also lowercases stray mid-sentence capitals from Apple iOS / Android Gboard dictation
+ * while protecting acronyms, Roman numerals, defect codes, brands and toponyms/surnames.
  */
 export function finalizeRemarkPunctuation(input: string): string {
   let out = input
@@ -402,13 +401,7 @@ export function finalizeRemarkPunctuation(input: string): string {
 
   if (!out) return '';
 
-  // Clean random iOS ASR mid-sentence capitalization of common railway nouns/verbs (2 passes handle consecutive words like "Убрать Мусор")
-  for (let pass = 0; pass < 2; pass += 1) {
-    out = out.replace(
-      COMMON_MID_SENTENCE_CAP_WORDS_RE,
-      (_m, left: string, word: string) => `${left}${word[0].toLowerCase()}${word.slice(1)}`
-    );
-  }
+  out = cleanMidSentenceCapitals(out, 'final');
 
   if (/^[а-яё]/.test(out[0])) {
     out = out[0].toUpperCase() + out.slice(1);
